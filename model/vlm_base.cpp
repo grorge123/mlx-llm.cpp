@@ -180,9 +180,10 @@ RotatingKVCache::updateConcat(const mx::array &NewKeys,
     Keys = temporalOrder(Keys);
     Values = temporalOrder(Values);
 
-    // The largest size is MaxSize + S to ensure every token gets at least
-    // MaxSize context
-    int TrimSize = Idx - MaxSize;
+    // Keep MaxSize - 1 old keys, so every new token sees at most MaxSize
+    // keys including itself. This matches mlx-vlm and the mask offset of
+    // min(MaxSize - 1, Offset) built for rotating caches.
+    int TrimSize = Idx - MaxSize + 1;
     Keys = trim(TrimSize, Keys, NewKeys);
     Values = trim(TrimSize, Values, NewValues);
   }

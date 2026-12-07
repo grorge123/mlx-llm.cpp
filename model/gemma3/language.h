@@ -89,6 +89,9 @@ public:
   // causal masks are built per layer type (global / sliding window).
   // KeyPaddingMask: optional (B, L) mask for the current input tokens
   // (non-zero = real token, 0 = padding), combined with the causal masks.
+  // It only applies to this call: with a cache, padded keys stay cached and
+  // later single-token steps attend to them. Prefer dropping padding before
+  // calling, as gemma3::Model::forward does for leading padding.
   mx::array forward(
       const mx::array &Inputs,
       const std::optional<mx::array> &InputsEmbeds = std::nullopt,

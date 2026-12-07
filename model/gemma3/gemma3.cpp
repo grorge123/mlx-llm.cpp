@@ -6,6 +6,7 @@
 #include <memory>
 #include <mlx/array.h>
 #include <mlx/ops.h>
+#include <stdexcept>
 #include <vector>
 namespace gemma3 {
 
@@ -160,32 +161,46 @@ std::pair<mx::array, mx::array> Model::_prepareInputsForMultimodal(
 }
 
 namespace {
-// For a single sequence, drop the tokens whose attention mask is 0 instead of
-// masking them. Masking only covers prefill: the padded keys would stay in the
-// KV cache and every later decode step would attend to them. Dropped tokens
-// never reach the cache. For left padding the result is identical, since RoPE
-// only depends on relative positions.
-std::pair<mx::array, mx::array> dropMaskedTokens(const mx::array &InputIds,
-                                                 const mx::array &Mask) {
+// For a single sequence, drop leading padding (mask 0) instead of masking it.
+// Masking only covers prefill: the padded keys would stay in the KV cache and
+// every later decode step would attend to them. Dropped tokens never reach the
+// cache. On an empty cache the result is identical, since RoPE only depends
+// on relative positions. On a non-empty cache the new tokens follow the cached
+// ones directly, as if the input had not been padded.
+//
+// Padding anywhere else is left in place and only masked during prefill:
+// dropping it would change the distance between the tokens around it.
+std::pair<mx::array, mx::array> dropLeftPadding(const mx::array &InputIds,
+                                                const mx::array &Mask) {
   if (InputIds.ndim() != 2 || InputIds.shape(0) != 1 ||
       Mask.shape() != InputIds.shape()) {
     return {InputIds, Mask};
   }
-  mx::array Keep = mx::flatten(mx::not_equal(Mask, mx::array(0)));
+  // Copy into row-contiguous storage: a broadcast mask can keep a single
+  // element with stride 0, so its data can't be indexed directly.
+  mx::array Keep =
+      mx::contiguous(mx::flatten(mx::not_equal(Mask, mx::array(0))));
   mx::eval(Keep);
   const bool *KeepData = Keep.data<bool>();
-  std::vector<int32_t> Indices;
-  for (size_t I = 0; I < Keep.size(); ++I) {
-    if (KeepData[I]) {
-      Indices.push_back(static_cast<int32_t>(I));
+  const int N = static_cast<int>(Keep.size());
+  int First = 0;
+  while (First < N && !KeepData[First]) {
+    ++First;
+  }
+  if (First == N) {
+    throw std::invalid_argument(
+        "gemma3: the attention mask has no unmasked tokens");
+  }
+  for (int I = First; I < N; ++I) {
+    if (!KeepData[I]) {
+      return {InputIds, Mask};
     }
   }
-  if (Indices.empty() || Indices.size() == Keep.size()) {
+  if (First == 0) {
     return {InputIds, Mask};
   }
-  mx::array Index(Indices.data(), {static_cast<int>(Indices.size())},
-                  mx::int32);
-  return {mx::take(InputIds, Index, 1), mx::take(Mask, Index, 1)};
+  return {mx::slice(InputIds, {0, First}, {1, N}),
+          mx::slice(Mask, {0, First}, {1, N})};
 }
 } // namespace
 
@@ -193,7 +208,7 @@ std::tuple<mx::array, std::optional<mx::array>> Model::forward(
     const mx::array &RawInputIds, const mx::array &PixelValues,
     const mx::array &RawMask,
     const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache) {
-  auto [InputIds, Mask] = dropMaskedTokens(RawInputIds, RawMask);
+  auto [InputIds, Mask] = dropLeftPadding(RawInputIds, RawMask);
   auto Pair = getInputEmbeddings(InputIds, PixelValues, Mask);
   mx::array InputEmbeds = Pair.first;
 
