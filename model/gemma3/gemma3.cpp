@@ -159,10 +159,41 @@ std::pair<mx::array, mx::array> Model::_prepareInputsForMultimodal(
           FinalAttentionMask4d};
 }
 
+namespace {
+// For a single sequence, drop the tokens whose attention mask is 0 instead of
+// masking them. Masking only covers prefill: the padded keys would stay in the
+// KV cache and every later decode step would attend to them. Dropped tokens
+// never reach the cache. For left padding the result is identical, since RoPE
+// only depends on relative positions.
+std::pair<mx::array, mx::array> dropMaskedTokens(const mx::array &InputIds,
+                                                 const mx::array &Mask) {
+  if (InputIds.ndim() != 2 || InputIds.shape(0) != 1 ||
+      Mask.shape() != InputIds.shape()) {
+    return {InputIds, Mask};
+  }
+  mx::array Keep = mx::flatten(mx::not_equal(Mask, mx::array(0)));
+  mx::eval(Keep);
+  const bool *KeepData = Keep.data<bool>();
+  std::vector<int32_t> Indices;
+  for (size_t I = 0; I < Keep.size(); ++I) {
+    if (KeepData[I]) {
+      Indices.push_back(static_cast<int32_t>(I));
+    }
+  }
+  if (Indices.empty() || Indices.size() == Keep.size()) {
+    return {InputIds, Mask};
+  }
+  mx::array Index(Indices.data(), {static_cast<int>(Indices.size())},
+                  mx::int32);
+  return {mx::take(InputIds, Index, 1), mx::take(Mask, Index, 1)};
+}
+} // namespace
+
 std::tuple<mx::array, std::optional<mx::array>> Model::forward(
-    const mx::array &InputIds, const mx::array &PixelValues,
-    const mx::array &Mask,
+    const mx::array &RawInputIds, const mx::array &PixelValues,
+    const mx::array &RawMask,
     const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache) {
+  auto [InputIds, Mask] = dropMaskedTokens(RawInputIds, RawMask);
   auto Pair = getInputEmbeddings(InputIds, PixelValues, Mask);
   mx::array InputEmbeds = Pair.first;
 
