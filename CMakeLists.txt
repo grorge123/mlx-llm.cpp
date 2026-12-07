@@ -55,6 +55,15 @@ if(MLX_FOUND)
       TARGET mlx
       APPEND
       PROPERTY INTERFACE_LINK_LIBRARIES gguflib)
+    # A static CUDA MLX does not export the CUDA runtime that nvcc linked
+    # implicitly (cudart_static by default). MLXConfig already ran
+    # find_dependency(CUDAToolkit), so the CUDA:: targets exist here.
+    if(TARGET CUDA::cudart_static)
+      set_property(
+        TARGET mlx
+        APPEND
+        PROPERTY INTERFACE_LINK_LIBRARIES CUDA::cudart_static)
+    endif()
   endif()
 else()
   message(STATUS "Downloading MLX source")
