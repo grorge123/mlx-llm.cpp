@@ -30,12 +30,11 @@ std::shared_ptr<QuantizedEmbedding> QuantizedEmbedding::fromEmbedding(
       EmbeddingShape[0], EmbeddingShape[1], GroupSize, Bits));
   auto Quantized =
       mx::quantize(EmbeddingModule->Parameters.at("weight"), GroupSize, Bits);
-  QuantizedModel->Parameters.insert_or_assign("weight",
-                                              MLX_QUANTIZE_WEIGHTS(Quantized));
-  QuantizedModel->Parameters.insert_or_assign(
-      "scales", std::move(MLX_QUANTIZE_SCALES(Quantized)));
-  QuantizedModel->Parameters.insert_or_assign(
-      "biases", std::move(MLX_QUANTIZE_BIASES(Quantized)));
+  QuantizedModel->Parameters.insert_or_assign("weight", Quantized[0]);
+  QuantizedModel->Parameters.insert_or_assign("scales",
+                                              std::move(Quantized[1]));
+  QuantizedModel->Parameters.insert_or_assign("biases",
+                                              std::move(Quantized[2]));
   return QuantizedModel;
 }
 std::shared_ptr<QuantizedLinear>
@@ -50,12 +49,11 @@ QuantizedLinear::fromLinear(const std::shared_ptr<Linear> &LinearModule,
       QuantizedLinear(InputDims, OutputDims, EnableBias, GroupSize, Bits));
   auto Quantized =
       mx::quantize(LinearModule->Parameters.at("weight"), GroupSize, Bits);
-  QuantizedModel->Parameters.insert_or_assign("weight",
-                                              MLX_QUANTIZE_WEIGHTS(Quantized));
-  QuantizedModel->Parameters.insert_or_assign(
-      "scales", std::move(MLX_QUANTIZE_SCALES(Quantized)));
-  QuantizedModel->Parameters.insert_or_assign(
-      "biases", std::move(MLX_QUANTIZE_BIASES(Quantized)));
+  QuantizedModel->Parameters.insert_or_assign("weight", Quantized[0]);
+  QuantizedModel->Parameters.insert_or_assign("scales",
+                                              std::move(Quantized[1]));
+  QuantizedModel->Parameters.insert_or_assign("biases",
+                                              std::move(Quantized[2]));
   if (EnableBias) {
     QuantizedModel->Parameters.insert_or_assign(
         "bias", LinearModule->Parameters.at("bias"));

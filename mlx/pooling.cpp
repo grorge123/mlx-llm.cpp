@@ -1,6 +1,5 @@
 #include "pooling.h"
 #include "base.h"
-#include "mlx_compat.h"
 #include "spdlog/spdlog.h"
 #include <cstdint>
 #include <mlx/array.h>
@@ -33,9 +32,9 @@ makePadShape(const std::vector<std::pair<int, int>> &Padding, int TotalDims) {
 } // namespace
 
 mx::array nonOverlappingSlidingWindows(const mx::array &X,
-                                       const MlxShape &Shape,
+                                       const mx::Shape &Shape,
                                        const std::vector<int> &WindowShape) {
-  MlxShape NewShape;
+  mx::Shape NewShape;
   NewShape.push_back(Shape[0]);
   for (size_t I = 1; I < std::min(Shape.size(), WindowShape.size() + 1); I++) {
     int S = Shape[I];
@@ -93,7 +92,7 @@ mx::array slidingWindows(const mx::array &X,
   for (int I = N - 2; I >= 0; I--) {
     BaseStrides[I] = Shape[I + 1] * BaseStrides[I + 1];
   }
-  MlxShape FinalShape;
+  mx::Shape FinalShape;
   FinalShape.push_back(Shape[0]);
   for (size_t I = 0; I < SpatialDimsCount; I++) {
     int OutDim = (Shape[I + 1] - WindowShape[I]) / WindowStrides[I] + 1;
@@ -101,7 +100,7 @@ mx::array slidingWindows(const mx::array &X,
   }
   FinalShape.insert(FinalShape.end(), WindowShape.begin(), WindowShape.end());
   FinalShape.push_back(Shape.back());
-  MlxStrides FinalStrides;
+  mx::Strides FinalStrides;
   FinalStrides.push_back(BaseStrides[0]);
   for (size_t I = 1; I < BaseStrides.size() - 1; I++) {
     FinalStrides.push_back(BaseStrides[I] * WindowStrides[I - 1]);
