@@ -13,6 +13,24 @@ endif()
 
 include(FetchContent)
 
+# On macOS SDK >= 26.2, an installed MLX links its JACCL backend through
+# jaccl::jaccl, but MLXConfig.cmake does not load the jacclTargets.cmake that
+# MLX installs next to it, and JACCL has no package config of its own.
+if(APPLE AND NOT TARGET jaccl::jaccl)
+  set(MLX_JACCL_HINTS ${CMAKE_PREFIX_PATH} $ENV{CMAKE_PREFIX_PATH})
+  if(MLX_DIR)
+    list(APPEND MLX_JACCL_HINTS ${MLX_DIR}/../../..)
+  endif()
+  find_file(
+    MLX_JACCL_TARGETS jacclTargets.cmake
+    HINTS ${MLX_JACCL_HINTS}
+    PATHS /usr/local /opt/homebrew
+    PATH_SUFFIXES lib/cmake/jaccl
+    NO_DEFAULT_PATH)
+  if(MLX_JACCL_TARGETS)
+    include(${MLX_JACCL_TARGETS})
+  endif()
+endif()
 find_package(MLX 0.32.5 CONFIG QUIET)
 if(MLX_FOUND)
   message(STATUS "Found MLX ${MLX_VERSION}: ${MLX_INCLUDE_DIRS}")
