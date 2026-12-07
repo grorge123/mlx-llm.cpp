@@ -1,5 +1,4 @@
 #include "../../mlx/transformer.h"
-#include "../../mlx/mlx_compat.h"
 #include "../utils.h"
 #include "base.h"
 #include "embedding.h"
@@ -56,9 +55,8 @@ Attention::forward(const mx::array &Input, std::optional<mx::array> Mask,
     Keys =
         std::dynamic_pointer_cast<nn::RoPE>(Submodules["rope"])->forward(Keys);
   }
-  mx::array Output =
-      mlx_compat::scaled_dot_product_attention(Queries, Keys, Values, Scale,
-                                               Mask);
+  mx::array Output = mx::fast::scaled_dot_product_attention(
+      Queries, Keys, Values, Scale, -1, Mask ? "array" : "", Mask);
 
   Output = reshape(transpose(Output, {0, 2, 1, 3}), {B, L, -1});
   return {std::dynamic_pointer_cast<nn::Linear>(Submodules["o_proj"])

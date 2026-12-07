@@ -1,5 +1,4 @@
 #include "vlm_base.h"
-#include "../mlx/mlx_compat.h"
 #include "base.h"
 #include "spdlog/spdlog.h"
 #include "vlm_sampling.h"
@@ -68,8 +67,8 @@ void KVCache::update(const mx::array &NewKeys, const mx::array &NewValues) {
   if (Keys.size() == 0 || (Prev + NewLen) > Keys.shape()[2]) {
     int NSteps = (Step + NewLen - 1) / Step;
     int NewCapacity = NSteps * Step;
-    MlxShape KShape = {1, NKVHeads, NewCapacity, KHeadDim};
-    MlxShape VShape = {1, NKVHeads, NewCapacity, VHeadDim};
+    mx::Shape KShape = {1, NKVHeads, NewCapacity, KHeadDim};
+    mx::Shape VShape = {1, NKVHeads, NewCapacity, VHeadDim};
     mx::array NewK = mx::zeros(KShape, NewKeys.dtype());
     mx::array NewV = mx::zeros(VShape, NewValues.dtype());
     if (Keys.size() != 0) {
@@ -90,8 +89,8 @@ void KVCache::update(const mx::array &NewKeys, const mx::array &NewValues) {
   // self.keys[..., prev : self.offset, :] = keys
   // self.values[..., prev : self.offset, :] = values
   auto End = NewKeys.shape();
-  MlxShape Start(End.size(), 0);
-  MlxShape Stride(End.size(), 1);
+  mx::Shape Start(End.size(), 0);
+  mx::Shape Stride(End.size(), 1);
   Start[End.size() - 2] = Prev;
   End[End.size() - 2] = Offset;
   Keys = mx::slice_update(Keys, NewKeys, Start, End, Stride);
@@ -208,8 +207,8 @@ RotatingKVCache::updateInPlace(const mx::array &NewKeys,
   if (Keys.size() == 0 ||
       (Prev >= Keys.shape()[2] && Keys.shape()[2] < MaxSize)) {
     int NewSize = std::min(Step, MaxSize - Prev);
-    MlxShape KShape = {B, NKVHeads, NewSize, KHeadDim};
-    MlxShape VShape = {B, NKVHeads, NewSize, VHeadDim};
+    mx::Shape KShape = {B, NKVHeads, NewSize, KHeadDim};
+    mx::Shape VShape = {B, NKVHeads, NewSize, VHeadDim};
 
     mx::array NewK = mx::zeros(KShape, NewKeys.dtype());
     mx::array NewV = mx::zeros(VShape, NewValues.dtype());
@@ -239,9 +238,9 @@ RotatingKVCache::updateInPlace(const mx::array &NewKeys,
 
   // Assign
   auto KeysEnd = Keys.shape();
-  MlxShape Start(KeysEnd.size(), 0);
+  mx::Shape Start(KeysEnd.size(), 0);
   auto ValuesEnd = Values.shape();
-  MlxShape Stride(KeysEnd.size(), 1);
+  mx::Shape Stride(KeysEnd.size(), 1);
   Start[Start.size() - 2] = Idx;
   KeysEnd[KeysEnd.size() - 2] = Idx + S;
   ValuesEnd[KeysEnd.size() - 2] = Idx + S;

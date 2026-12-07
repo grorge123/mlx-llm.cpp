@@ -25,23 +25,24 @@ MLX-LLM.cpp is a high-performance C/C++ library for Large Language Models (LLM),
 
 ### Prerequisites
 
-First, install [MLX](https://github.com/ml-explore/mlx) on your system:
+MLX-LLM.cpp requires [MLX](https://github.com/ml-explore/mlx) 0.32.5 or newer. If CMake cannot find an installed MLX, it downloads and builds MLX v0.32.5 automatically. To use your own installation instead:
 
 ```bash
-git clone https://github.com/ml-explore/mlx.git mlx && cd mlx
+git clone --branch v0.32.5 https://github.com/ml-explore/mlx.git mlx && cd mlx
 mkdir -p build && cd build
 cmake .. && make -j
 make install
 ```
 
+simdjson, tokenizers-cpp, and spdlog are downloaded by CMake during configuration.
+
 ## Building MLX-LLM.cpp
 
-Clone the repository and its submodules:
+Clone the repository:
 
 ```bash
 git clone https://github.com/grorge123/mlx-llm.cpp.git
 cd mlx-llm.cpp
-git submodule update --init --recursive
 ```
 
 Build the example:

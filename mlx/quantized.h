@@ -2,7 +2,6 @@
 #include "base.h"
 #include "embedding.h"
 #include "linear.h"
-#include "mlx_compat.h"
 #include <mlx/array.h>
 #include <mlx/ops.h>
 
@@ -22,9 +21,9 @@ public:
     registerParameter("weight",
                       mx::random::normal({NumEmbeddings, Dims}, 0.0, Scale));
     auto Quantized = mx::quantize(Parameters.at("weight"), GroupSize, Bits);
-    Parameters.insert_or_assign("weight", MLX_QUANTIZE_WEIGHTS(Quantized));
-    registerParameter("scales", std::move(MLX_QUANTIZE_SCALES(Quantized)));
-    registerParameter("biases", std::move(MLX_QUANTIZE_BIASES(Quantized)));
+    Parameters.insert_or_assign("weight", Quantized[0]);
+    registerParameter("scales", std::move(Quantized[1]));
+    registerParameter("biases", std::move(Quantized[2]));
   }
   mx::array forward(mx::array Input) override;
   static std::shared_ptr<QuantizedEmbedding>
@@ -43,9 +42,9 @@ public:
     registerParameter(
         "weight", mx::random::uniform(-Scale, Scale, {OutputDim, InputDims}));
     auto Quantized = mx::quantize(Parameters.at("weight"), GroupSize, Bits);
-    Parameters.insert_or_assign("weight", MLX_QUANTIZE_WEIGHTS(Quantized));
-    registerParameter("scales", std::move(MLX_QUANTIZE_SCALES(Quantized)));
-    registerParameter("biases", std::move(MLX_QUANTIZE_BIASES(Quantized)));
+    Parameters.insert_or_assign("weight", Quantized[0]);
+    registerParameter("scales", std::move(Quantized[1]));
+    registerParameter("biases", std::move(Quantized[2]));
     if (Bias) {
       registerParameter("bias", mx::zeros({OutputDim}));
     }
