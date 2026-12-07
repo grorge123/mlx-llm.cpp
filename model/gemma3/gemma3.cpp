@@ -165,11 +165,14 @@ std::tuple<mx::array, std::optional<mx::array>> Model::forward(
   auto Pair = getInputEmbeddings(InputIds, PixelValues, Mask);
   mx::array InputEmbeds = Pair.first;
 
-  // TODO: Waiting for upstream fix Mask
-  auto Logits = std::dynamic_pointer_cast<gemma3::LanguageModel>(
-                    Submodules["language_model"])
-                    ->forward(InputIds, InputEmbeds, std::nullopt, Cache);
-  return Logits;
+  // Don't pass Pair.second (the 4D mask from getInputEmbeddings) like
+  // upstream mlx-vlm does: it is a non-causal 0/1 product of the attention
+  // mask, and MLX SDPA treats a non-bool mask as additive, so prefill would
+  // lose causal masking. Instead the language model builds causal masks per
+  // layer and combines them with the 2D attention mask as key padding.
+  return std::dynamic_pointer_cast<gemma3::LanguageModel>(
+             Submodules["language_model"])
+      ->forward(InputIds, InputEmbeds, std::nullopt, Cache, Mask);
 }
 
 std::shared_ptr<Model> Model::fromPretrained(const std::string &ModelPath) {

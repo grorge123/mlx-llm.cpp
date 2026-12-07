@@ -171,4 +171,10 @@ std::optional<mx::array> createAttentionMask(
 
 mx::array createAdditiveCausalMask(int N, int Offset = 0);
 
+// Boolean causal mask of shape (N, Offset + N); true means "may attend".
+// With WindowSize, each query only sees keys within the last WindowSize
+// positions (sliding-window attention). Mirrors mlx-vlm's create_causal_mask.
+mx::array createCausalMask(int N, int Offset = 0,
+                           std::optional<int> WindowSize = std::nullopt);
+
 } // namespace vlm

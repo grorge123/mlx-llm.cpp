@@ -306,6 +306,16 @@ int RotatingKVCache::trim(int N) {
   return N;
 }
 
+mx::array createCausalMask(int N, int Offset, std::optional<int> WindowSize) {
+  mx::array RInds = mx::reshape(mx::arange(0, Offset + N), {1, Offset + N});
+  mx::array LInds = mx::reshape(mx::arange(Offset, Offset + N), {N, 1});
+  mx::array Mask = mx::greater_equal(LInds, RInds);
+  if (WindowSize.has_value()) {
+    Mask = mx::logical_and(Mask, mx::less(LInds, RInds + WindowSize.value()));
+  }
+  return Mask;
+}
+
 mx::array createAdditiveCausalMask(int N, int Offset) {
   auto Rinds = mx::arange(Offset + N);
   mx::array Linds = mx::array({});
