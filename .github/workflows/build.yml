@@ -12,7 +12,7 @@ permissions:
 env:
   BUILD_TYPE: Release
   CMAKE_POLICY_VERSION_MINIMUM: 3.5
-  MLX_REF: v0.31.1
+  MLX_REF: v0.32.5
 
 jobs:
   build:
@@ -37,8 +37,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

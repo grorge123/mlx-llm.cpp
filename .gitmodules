@@ -1,3 +1,0 @@
-[submodule "tokenizer"]
-	path = tokenizer
-	url = https://github.com/mlc-ai/tokenizers-cpp.git
