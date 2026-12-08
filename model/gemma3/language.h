@@ -91,7 +91,8 @@ public:
   // (non-zero = real token, 0 = padding), combined with the causal masks.
   // It only applies to this call: with a cache, padded keys stay cached and
   // later single-token steps attend to them. Prefer dropping padding before
-  // calling, as gemma3::Model::forward does for leading padding.
+  // calling, as gemma3::Model::forward does for leading and trailing
+  // padding.
   mx::array forward(
       const mx::array &Inputs,
       const std::optional<mx::array> &InputsEmbeds = std::nullopt,

@@ -161,16 +161,19 @@ std::pair<mx::array, mx::array> Model::_prepareInputsForMultimodal(
 }
 
 namespace {
-// For a single sequence, drop leading padding (mask 0) instead of masking it.
-// Masking only covers prefill: the padded keys would stay in the KV cache and
-// every later decode step would attend to them. Dropped tokens never reach the
-// cache. On an empty cache the result is identical, since RoPE only depends
-// on relative positions. On a non-empty cache the new tokens follow the cached
-// ones directly, as if the input had not been padded.
+// For a single sequence, drop leading and trailing padding (mask 0) instead
+// of masking it. Masking only covers prefill: the padded keys would stay in
+// the KV cache and every later decode step would attend to them, and with
+// trailing padding the next token would be sampled from a padded position.
+// Dropped tokens never reach the cache. On an empty cache the result is
+// identical, since RoPE only depends on relative positions. On a non-empty
+// cache the new tokens follow the cached ones directly, as if the input had
+// not been padded.
 //
-// Padding anywhere else is left in place and only masked during prefill:
-// dropping it would change the distance between the tokens around it.
-std::pair<mx::array, mx::array> dropLeftPadding(const mx::array &InputIds,
+// Padding between real tokens is left in place and only masked during
+// prefill: dropping it would change the distance between the tokens around
+// it.
+std::pair<mx::array, mx::array> dropEdgePadding(const mx::array &InputIds,
                                                 const mx::array &Mask) {
   if (InputIds.ndim() != 2 || InputIds.shape(0) != 1 ||
       Mask.shape() != InputIds.shape()) {
@@ -191,16 +194,15 @@ std::pair<mx::array, mx::array> dropLeftPadding(const mx::array &InputIds,
     throw std::invalid_argument(
         "gemma3: the attention mask has no unmasked tokens");
   }
-  for (int I = First; I < N; ++I) {
-    if (!KeepData[I]) {
-      return {InputIds, Mask};
-    }
+  int End = N;
+  while (!KeepData[End - 1]) {
+    --End;
   }
-  if (First == 0) {
+  if (First == 0 && End == N) {
     return {InputIds, Mask};
   }
-  return {mx::slice(InputIds, {0, First}, {1, N}),
-          mx::slice(Mask, {0, First}, {1, N})};
+  return {mx::slice(InputIds, {0, First}, {1, End}),
+          mx::slice(Mask, {0, First}, {1, End})};
 }
 } // namespace
 
@@ -208,7 +210,7 @@ std::tuple<mx::array, std::optional<mx::array>> Model::forward(
     const mx::array &RawInputIds, const mx::array &PixelValues,
     const mx::array &RawMask,
     const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache) {
-  auto [InputIds, Mask] = dropLeftPadding(RawInputIds, RawMask);
+  auto [InputIds, Mask] = dropEdgePadding(RawInputIds, RawMask);
   auto Pair = getInputEmbeddings(InputIds, PixelValues, Mask);
   mx::array InputEmbeds = Pair.first;
 

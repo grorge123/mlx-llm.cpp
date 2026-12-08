@@ -300,8 +300,8 @@ mx::array Gemma3Model::forward(
   if (PaddingMask.has_value() && Cache.has_value() && N > 1) {
     // The key padding mask only covers this call. Padded keys stay in the
     // cache, and later single-token steps build no mask, so they attend to
-    // them. Model::forward drops leading padding for a single sequence;
-    // other padding reaches this point.
+    // them. Model::forward drops leading and trailing padding for a single
+    // sequence; other padding reaches this point.
     mx::array HasPadding =
         mx::any(mx::equal(PaddingMask.value(), mx::array(0)));
     if (HasPadding.item<bool>()) {
