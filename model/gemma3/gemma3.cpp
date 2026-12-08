@@ -161,26 +161,15 @@ std::pair<mx::array, mx::array> Model::_prepareInputsForMultimodal(
 }
 
 namespace {
-// For a single sequence, drop leading and trailing padding (mask 0) instead
-// of masking it. Masking only covers prefill: the padded keys would stay in
-// the KV cache and every later decode step would attend to them, and with
-// trailing padding the next token would be sampled from a padded position.
-// Dropped tokens never reach the cache. On an empty cache the result is
-// identical, since RoPE only depends on relative positions. On a non-empty
-// cache the new tokens follow the cached ones directly, as if the input had
-// not been padded.
-//
-// Padding between real tokens is left in place and only masked during
-// prefill: dropping it would change the distance between the tokens around
-// it.
+// Drop leading and trailing padding of a single sequence so that it never
+// reaches the KV cache.
 std::pair<mx::array, mx::array> dropEdgePadding(const mx::array &InputIds,
                                                 const mx::array &Mask) {
   if (InputIds.ndim() != 2 || InputIds.shape(0) != 1 ||
       Mask.shape() != InputIds.shape()) {
     return {InputIds, Mask};
   }
-  // Copy into row-contiguous storage: a broadcast mask can keep a single
-  // element with stride 0, so its data can't be indexed directly.
+  // A broadcast mask can have stride 0.
   mx::array Keep =
       mx::contiguous(mx::flatten(mx::not_equal(Mask, mx::array(0))));
   mx::eval(Keep);
@@ -214,11 +203,7 @@ std::tuple<mx::array, std::optional<mx::array>> Model::forward(
   auto Pair = getInputEmbeddings(InputIds, PixelValues, Mask);
   mx::array InputEmbeds = Pair.first;
 
-  // Don't pass Pair.second (the 4D mask from getInputEmbeddings) like
-  // upstream mlx-vlm does: it is a non-causal 0/1 product of the attention
-  // mask, and MLX SDPA treats a non-bool mask as additive, so prefill would
-  // lose causal masking. Instead the language model builds causal masks per
-  // layer and combines them with the 2D attention mask as key padding.
+  // Pair.second is not causal; the language model builds its own masks.
   return std::dynamic_pointer_cast<gemma3::LanguageModel>(
              Submodules["language_model"])
       ->forward(InputIds, InputEmbeds, std::nullopt, Cache, Mask);

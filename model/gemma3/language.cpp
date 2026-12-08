@@ -14,9 +14,8 @@
 namespace gemma3 {
 
 namespace {
-// Builds the boolean attention mask for one layer type, mirroring mlx-vlm's
-// create_attention_mask / cache.make_mask. Returns nullopt for single-token
-// decoding steps, where every cached key is visible.
+// Boolean attention mask for one layer type, or nullopt for single-token
+// steps.
 std::optional<mx::array>
 layerMask(int B, int N, const std::shared_ptr<vlm::BaseCache> &Cache,
           std::optional<int> WindowSize,
@@ -33,8 +32,6 @@ layerMask(int B, int N, const std::shared_ptr<vlm::BaseCache> &Cache,
   }
   mx::array Mask = vlm::createCausalMask(N, Offset, WindowSize);
   if (KeyPaddingMask.has_value()) {
-    // Padding covers the current N tokens; keys already in the cache are
-    // treated as valid.
     mx::array Valid = mx::not_equal(KeyPaddingMask.value(), mx::array(0));
     if (Offset > 0) {
       Valid = mx::concatenate({mx::ones({B, Offset}, mx::bool_), Valid}, 1);
@@ -165,8 +162,7 @@ mx::array Attention::forward(
     Keys =
         std::dynamic_pointer_cast<nn::RoPE>(Submodules["rope"])->forward(Keys);
   }
-  // Sliding window: keep only the mask columns for the keys actually present,
-  // i.e. mask[..., -key_len:].
+  // Keep mask[..., -KeyLen:].
   std::optional<mx::array> M = Mask;
   int KeyLen = Keys.shape(-2);
   if (M.has_value() && M->shape(-1) > KeyLen) {
@@ -222,8 +218,7 @@ TransformerBlock::TransformerBlock(const TextConfig &Config, int LayerIdx)
 }
 
 namespace {
-// Mirrors mlx-vlm clip_residual: float16 overflows past 65504, so clip in
-// float32 and cast back. Other dtypes pass through.
+// Clip float16 residuals to the float16 range.
 mx::array clipResidual(const mx::array &X) {
   if (X.dtype() != mx::float16) {
     return X;
@@ -298,10 +293,6 @@ mx::array Gemma3Model::forward(
     PaddingMask = std::nullopt;
   }
   if (PaddingMask.has_value() && Cache.has_value() && N > 1) {
-    // The key padding mask only covers this call. Padded keys stay in the
-    // cache, and later single-token steps build no mask, so they attend to
-    // them. Model::forward drops leading and trailing padding for a single
-    // sequence; other padding reaches this point.
     mx::array HasPadding =
         mx::any(mx::equal(PaddingMask.value(), mx::array(0)));
     if (HasPadding.item<bool>()) {

@@ -179,13 +179,9 @@ RotatingKVCache::updateConcat(const mx::array &NewKeys,
     // Put the keys/values in temporal order to preserve context
     Keys = temporalOrder(Keys);
     Values = temporalOrder(Values);
-    // After single-token steps wrap the buffer, Idx is the ring write
-    // position, not the number of keys. Count the reordered keys instead.
     Idx = Keys.shape()[2];
 
-    // Keep MaxSize - 1 old keys, so every new token sees at most MaxSize
-    // keys including itself. This matches mlx-vlm and the mask offset of
-    // min(MaxSize - 1, Offset) built for rotating caches.
+    // Keep MaxSize - 1 old keys.
     int TrimSize = Idx - MaxSize + 1;
     Keys = trim(TrimSize, Keys, NewKeys);
     Values = trim(TrimSize, Values, NewValues);
