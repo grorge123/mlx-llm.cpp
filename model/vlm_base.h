@@ -171,4 +171,9 @@ std::optional<mx::array> createAttentionMask(
 
 mx::array createAdditiveCausalMask(int N, int Offset = 0);
 
+// Boolean causal mask of shape (N, Offset + N), optionally limited to a
+// sliding window.
+mx::array createCausalMask(int N, int Offset = 0,
+                           std::optional<int> WindowSize = std::nullopt);
+
 } // namespace vlm

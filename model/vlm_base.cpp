@@ -179,10 +179,10 @@ RotatingKVCache::updateConcat(const mx::array &NewKeys,
     // Put the keys/values in temporal order to preserve context
     Keys = temporalOrder(Keys);
     Values = temporalOrder(Values);
+    Idx = Keys.shape()[2];
 
-    // The largest size is MaxSize + S to ensure every token gets at least
-    // MaxSize context
-    int TrimSize = Idx - MaxSize;
+    // Keep MaxSize - 1 old keys.
+    int TrimSize = Idx - MaxSize + 1;
     Keys = trim(TrimSize, Keys, NewKeys);
     Values = trim(TrimSize, Values, NewValues);
   }
@@ -304,6 +304,16 @@ int RotatingKVCache::trim(int N) {
   Offset -= N;
   Idx -= N;
   return N;
+}
+
+mx::array createCausalMask(int N, int Offset, std::optional<int> WindowSize) {
+  mx::array RInds = mx::reshape(mx::arange(0, Offset + N), {1, Offset + N});
+  mx::array LInds = mx::reshape(mx::arange(Offset, Offset + N), {N, 1});
+  mx::array Mask = mx::greater_equal(LInds, RInds);
+  if (WindowSize.has_value()) {
+    Mask = mx::logical_and(Mask, mx::less(LInds, RInds + WindowSize.value()));
+  }
+  return Mask;
 }
 
 mx::array createAdditiveCausalMask(int N, int Offset) {
