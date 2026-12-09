@@ -1,0 +1,417 @@
+#include "qwen3_tts.h"
+#include "../utils.h"
+#include "simdjson.h"
+#include "spdlog/spdlog.h"
+#include "tokenizer.h"
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <limits>
+#include <mlx/ops.h>
+#include <mlx/random.h>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace qwen3_tts {
+namespace {
+
+using WeightMap = std::unordered_map<std::string, mx::array>;
+
+std::string toLower(std::string S) {
+  std::transform(S.begin(), S.end(), S.begin(),
+                 [](unsigned char C) { return std::tolower(C); });
+  return S;
+}
+
+WeightMap loadSafetensors(const std::filesystem::path &Dir) {
+  WeightMap Weights;
+  for (auto &Entry : std::filesystem::directory_iterator(Dir)) {
+    if (Entry.path().extension() == ".safetensors") {
+      auto Loaded = mx::load_safetensors(Entry.path().string());
+      Weights.insert(Loaded.first.begin(), Loaded.first.end());
+    }
+  }
+  return Weights;
+}
+
+void collectTransposeConvKeys(const nn::Module &M, const std::string &Prefix,
+                              std::unordered_set<std::string> &Keys) {
+  for (const auto &[Name, Sub] : M.Submodules) {
+    const std::string Path = Prefix + Name;
+    if (dynamic_cast<const CausalTransposeConv1d *>(Sub.get())) {
+      Keys.insert(Path + ".conv.weight");
+    }
+    collectTransposeConvKeys(*Sub, Path + ".", Keys);
+  }
+}
+
+// Copies every parameter of M from Weights. PyTorch conv weights
+// (out, in, k) and transposed-conv weights (in, out, k) are converted to the
+// MLX layout (out, k, in); weights already in MLX layout are used as is.
+// Unused entries in Weights are ignored.
+bool loadInto(nn::Module &M, const WeightMap &Weights,
+              const std::string &What) {
+  std::unordered_set<std::string> TransposeConv;
+  collectTransposeConvKeys(M, "", TransposeConv);
+  bool Ok = true;
+  for (const auto &[Key, Param] : M.getWeigts("")) {
+    auto It = Weights.find(Key);
+    if (It == Weights.end()) {
+      spdlog::error("qwen3_tts: {} is missing weight {}", What, Key);
+      Ok = false;
+      continue;
+    }
+    mx::array W = It->second;
+    if (W.shape() != Param.shape() && W.ndim() == 3) {
+      W = TransposeConv.count(Key) ? mx::transpose(W, {1, 2, 0})
+                                   : mx::transpose(W, {0, 2, 1});
+    }
+    if (W.shape() != Param.shape()) {
+      spdlog::error("qwen3_tts: {} weight {} has shape {}, expected {}", What,
+                    Key, toString(W.shape()), toString(Param.shape()));
+      Ok = false;
+      continue;
+    }
+    M.apply(Key, W);
+  }
+  return Ok;
+}
+
+// Decoder codebooks are stored as running sums; the embedding is
+// embedding_sum / cluster_usage.
+WeightMap prepareSpeechTokenizerWeights(const WeightMap &Raw) {
+  WeightMap Out;
+  const std::string Usage = "._codebook.cluster_usage";
+  const std::string Sum = "._codebook.embedding_sum";
+  for (const auto &[Key, Value] : Raw) {
+    if (!endsWith(Key, Sum)) {
+      if (!endsWith(Key, Usage)) {
+        Out.insert({Key, Value});
+      }
+      continue;
+    }
+    const std::string Base = Key.substr(0, Key.size() - Sum.size());
+    auto UsageIt = Raw.find(Base + Usage);
+    if (UsageIt == Raw.end()) {
+      continue;
+    }
+    mx::array Count = mx::maximum(UsageIt->second, mx::array(1e-5f));
+    Out.insert(
+        {Base + ".codebook.embed.weight", Value / mx::expand_dims(Count, 1)});
+  }
+  return Out;
+}
+
+bool parseJson(const std::filesystem::path &Path, simdjson::dom::parser &Parser,
+               simdjson::dom::object &Obj) {
+  simdjson::dom::element Doc;
+  if (Parser.load(Path.string()).get(Doc) || Doc.get_object().get(Obj)) {
+    return false;
+  }
+  return true;
+}
+
+// Returns (1, 1) int32 token ids sampled from Logits (1, V).
+mx::array sampleToken(mx::array Logits, const SamplingOptions &Opt,
+                      const std::vector<int> *History) {
+  const int V = Logits.shape(-1);
+  if (History && !History->empty() && Opt.RepetitionPenalty != 1.0f) {
+    const size_t Start = History->size() > 64 ? History->size() - 64 : 0;
+    std::set<int> Unique(History->begin() + Start, History->end());
+    std::vector<int> Ids;
+    for (int Id : Unique) {
+      if (Id < V) {
+        Ids.push_back(Id);
+      }
+    }
+    if (!Ids.empty()) {
+      mx::array Idx(Ids.data(), {1, static_cast<int>(Ids.size())}, mx::int32);
+      mx::array Sel = mx::take_along_axis(Logits, Idx, -1);
+      mx::array P = mx::array(Opt.RepetitionPenalty, Logits.dtype());
+      Sel = mx::where(mx::less(Sel, mx::array(0.0f, Logits.dtype())), Sel * P,
+                      Sel / P);
+      Logits = mx::put_along_axis(Logits, Idx, Sel, -1);
+    }
+  }
+  if (Opt.Temperature <= 0.0f) {
+    return mx::astype(mx::argmax(Logits, -1, true), mx::int32);
+  }
+  Logits = Logits / mx::array(Opt.Temperature, Logits.dtype());
+  const mx::array NegInf(-std::numeric_limits<float>::infinity(),
+                         Logits.dtype());
+  if (Opt.TopK > 0 && Opt.TopK < V) {
+    mx::array Kth = mx::min(mx::topk(Logits, Opt.TopK, -1), -1, true);
+    Logits = mx::where(mx::less(Logits, Kth), NegInf, Logits);
+  }
+  if (Opt.TopP > 0.0f && Opt.TopP < 1.0f) {
+    mx::array Order = mx::argsort(Logits, -1);
+    mx::array Sorted = mx::take_along_axis(Logits, Order, -1);
+    mx::array Cum = mx::cumsum(mx::softmax(Sorted, -1, true), -1);
+    Sorted =
+        mx::where(mx::greater(Cum, mx::array(1.0f - Opt.TopP)), Sorted, NegInf);
+    Logits = mx::put_along_axis(Logits, Order, Sorted, -1);
+  }
+  return mx::reshape(mx::astype(mx::random::categorical(Logits, -1), mx::int32),
+                     {1, 1});
+}
+
+mx::array lastPosition(const mx::array &X) {
+  const int L = X.shape(1);
+  return mx::squeeze(mx::slice(X, {0, L - 1, 0}, {X.shape(0), L, X.shape(2)}),
+                     1);
+}
+
+mx::array tokenArray(const std::vector<int> &Ids) {
+  return mx::array(Ids.data(), {1, static_cast<int>(Ids.size())}, mx::int32);
+}
+
+} // namespace
+
+std::shared_ptr<Qwen3TTS>
+Qwen3TTS::fromPretrained(const std::string &ModelPath) {
+  const std::filesystem::path Dir(ModelPath);
+  simdjson::dom::parser Parser;
+  simdjson::dom::object Obj;
+  if (!parseJson(Dir / "config.json", Parser, Obj)) {
+    spdlog::error("qwen3_tts: could not read {}/config.json", ModelPath);
+    return nullptr;
+  }
+  auto Model = std::shared_ptr<Qwen3TTS>(new Qwen3TTS());
+  Model->Config = ModelConfig::fromDict(Obj);
+  if (Model->Config.TtsModelType != "custom_voice") {
+    spdlog::error("qwen3_tts: only CustomVoice checkpoints are supported, got "
+                  "tts_model_type \"{}\"",
+                  Model->Config.TtsModelType);
+    return nullptr;
+  }
+  if (parseJson(Dir / "generation_config.json", Parser, Obj)) {
+    auto G = GenerationConfig::fromDict(Obj);
+    Model->Defaults = {G.Temperature, G.TopK, G.TopP, G.RepetitionPenalty,
+                       G.MaxNewTokens};
+  }
+  if (!parseJson(Dir / "speech_tokenizer" / "config.json", Parser, Obj)) {
+    spdlog::error("qwen3_tts: could not read speech_tokenizer/config.json");
+    return nullptr;
+  }
+  auto TokenizerConfig = SpeechTokenizerConfig::fromDict(Obj);
+
+  Model->TalkerModule = std::make_shared<Talker>(Model->Config.Talker);
+  WeightMap Weights = loadSafetensors(Dir);
+  WeightMap TalkerWeights;
+  for (auto &[Key, Value] : Weights) {
+    if (startsWith(Key, "talker.")) {
+      TalkerWeights.insert({Key.substr(7), Value});
+    }
+  }
+  Weights.clear();
+  if (!loadInto(*Model->TalkerModule, TalkerWeights, "talker")) {
+    return nullptr;
+  }
+
+  Model->Tokenizer = std::make_shared<SpeechTokenizer>(TokenizerConfig);
+  if (!loadInto(*Model->Tokenizer,
+                prepareSpeechTokenizerWeights(
+                    loadSafetensors(Dir / "speech_tokenizer")),
+                "speech tokenizer")) {
+    return nullptr;
+  }
+  Model->TextTokenizer = loadQwen2Tokenizer(Dir);
+  return Model;
+}
+
+std::vector<std::string> Qwen3TTS::speakers() const {
+  std::vector<std::string> Names;
+  for (const auto &[Name, _] : Config.Talker.SpkId) {
+    Names.push_back(Name);
+  }
+  return Names;
+}
+
+std::vector<std::string> Qwen3TTS::languages() const {
+  std::vector<std::string> Names = {"auto"};
+  for (const auto &[Name, _] : Config.Talker.CodecLanguageId) {
+    if (Name.find("dialect") == std::string::npos) {
+      Names.push_back(Name);
+    }
+  }
+  return Names;
+}
+
+std::vector<int> Qwen3TTS::encodeText(const std::string &Text) const {
+  auto Ids = TextTokenizer->Encode(Text);
+  return {Ids.begin(), Ids.end()};
+}
+
+std::optional<mx::array> Qwen3TTS::buildPrompt(const std::string &Text,
+                                               const std::string &Speaker,
+                                               const std::string &Language,
+                                               const std::string &Instruct) {
+  const TalkerConfig &C = Config.Talker;
+  auto TalkerModel = TalkerModule->model();
+  auto Slice = [](const mx::array &X, int Start, int End) {
+    return mx::slice(X, {0, Start, 0}, {X.shape(0), End, X.shape(2)});
+  };
+
+  const std::string SpeakerKey = toLower(Speaker);
+  auto Spk = C.SpkId.find(SpeakerKey);
+  if (Spk == C.SpkId.end()) {
+    spdlog::error("qwen3_tts: unknown speaker \"{}\"", Speaker);
+    return std::nullopt;
+  }
+
+  const std::string LanguageKey = toLower(Language);
+  std::optional<int> LanguageId;
+  if (LanguageKey != "auto") {
+    auto It = C.CodecLanguageId.find(LanguageKey);
+    if (It == C.CodecLanguageId.end()) {
+      spdlog::error("qwen3_tts: unknown language \"{}\"", Language);
+      return std::nullopt;
+    }
+    LanguageId = It->second;
+  }
+  // Dialect speakers use their dialect for Chinese and auto.
+  auto Dialect = C.SpkIsDialect.find(SpeakerKey);
+  if ((LanguageKey == "chinese" || LanguageKey == "auto") &&
+      Dialect != C.SpkIsDialect.end()) {
+    auto It = C.CodecLanguageId.find(Dialect->second);
+    if (It != C.CodecLanguageId.end()) {
+      LanguageId = It->second;
+    }
+  }
+
+  std::vector<int> Ids = encodeText("<|im_start|>assistant\n" + Text +
+                                    "<|im_end|>\n<|im_start|>assistant\n");
+  const int N = static_cast<int>(Ids.size());
+  // 3 role tokens and 5 trailing template tokens surround the text.
+  if (N < 8) {
+    spdlog::error("qwen3_tts: unexpected prompt tokenization");
+    return std::nullopt;
+  }
+  mx::array TextEmbed = TalkerModule->embedText(tokenArray(Ids));
+  mx::array TtsEmbed = TalkerModule->embedText(tokenArray(
+      {Config.TtsBosTokenId, Config.TtsEosTokenId, Config.TtsPadTokenId}));
+  mx::array TtsBos = Slice(TtsEmbed, 0, 1);
+  mx::array TtsEos = Slice(TtsEmbed, 1, 2);
+  mx::array TtsPad = Slice(TtsEmbed, 2, 3);
+
+  std::vector<int> Prefill;
+  if (LanguageId) {
+    Prefill = {C.CodecThinkId, C.CodecThinkBosId, *LanguageId,
+               C.CodecThinkEosId};
+  } else {
+    Prefill = {C.CodecNothinkId, C.CodecThinkBosId, C.CodecThinkEosId};
+  }
+  Prefill.push_back(Spk->second);
+  mx::array CodecSuffix =
+      TalkerModel->embedCodec(tokenArray({C.CodecPadId, C.CodecBosId}));
+  mx::array CodecEmbed = mx::concatenate(
+      {TalkerModel->embedCodec(tokenArray(Prefill)), CodecSuffix}, 1);
+
+  // Text side: tts_pad for each codec prefix position, then tts_bos, summed
+  // with the codec prefix shifted by one.
+  const int CodecLen = CodecEmbed.shape(1);
+  const int Hidden = TtsPad.shape(2);
+  mx::array Combined = mx::concatenate(
+      {mx::broadcast_to(TtsPad, {1, CodecLen - 2, Hidden}), TtsBos}, 1);
+  Combined = Combined + Slice(CodecEmbed, 0, CodecLen - 1);
+
+  std::vector<mx::array> Parts;
+  if (!Instruct.empty()) {
+    if (Config.TtsModelSize == "0b6") {
+      spdlog::warn("qwen3_tts: the 0.6B model ignores instructions");
+    } else {
+      Parts.push_back(TalkerModule->embedText(tokenArray(
+          encodeText("<|im_start|>user\n" + Instruct + "<|im_end|>\n"))));
+    }
+  }
+  Parts.push_back(Slice(TextEmbed, 0, 3));
+  Parts.push_back(Combined);
+  // The whole text is prefilled; generation then feeds tts_pad.
+  mx::array FullText = mx::concatenate({Slice(TextEmbed, 3, N - 5), TtsEos}, 1);
+  Parts.push_back(FullText + Slice(CodecSuffix, 0, 1));
+  Parts.push_back(TtsPad + Slice(CodecSuffix, 1, 2));
+  return mx::concatenate(Parts, 1);
+}
+
+mx::array
+Qwen3TTS::generateCodes(const std::string &Text, const std::string &Speaker,
+                        const std::string &Language,
+                        const std::string &Instruct,
+                        const std::optional<SamplingOptions> &Options) {
+  const SamplingOptions Opt = Options.value_or(Defaults);
+  auto Prompt = buildPrompt(Text, Speaker, Language, Instruct);
+  if (!Prompt) {
+    return mx::array({});
+  }
+  const TalkerConfig &C = Config.Talker;
+  auto TalkerModel = TalkerModule->model();
+  auto Predictor = TalkerModule->codePredictor();
+
+  // Codebook 0 may only be an audio code (< vocab - 1024) or EOS.
+  std::vector<float> Suppress(C.VocabSize, 0.0f);
+  for (int I = C.VocabSize - 1024; I < C.VocabSize; ++I) {
+    if (I != C.CodecEosTokenId) {
+      Suppress[I] = -std::numeric_limits<float>::infinity();
+    }
+  }
+  const mx::array SuppressMask(Suppress.data(), {1, C.VocabSize});
+  const mx::array TtsPad =
+      TalkerModule->embedText(tokenArray({Config.TtsPadTokenId}));
+
+  CacheList Cache = TalkerModule->model()->makeCache();
+  std::vector<int> History;
+  std::vector<mx::array> Frames;
+  mx::array Input = *Prompt;
+  for (int Step = 0; Step < Opt.MaxNewTokens; ++Step) {
+    auto [Logits, Hidden] = TalkerModule->forward(Input, Cache);
+    mx::array First = sampleToken(lastPosition(Logits) +
+                                      mx::astype(SuppressMask, Logits.dtype()),
+                                  Opt, &History);
+    mx::eval(First);
+    const int FirstId = First.item<int>();
+    if (FirstId == C.CodecEosTokenId) {
+      break;
+    }
+    History.push_back(FirstId);
+
+    std::vector<mx::array> Codes = {First};
+    CacheList PredictorCache = Predictor->makeCache();
+    mx::array FirstEmbed = TalkerModel->embedCodec(First);
+    mx::array NextEmbed = FirstEmbed;
+    mx::array CodeInput = mx::concatenate(
+        {mx::expand_dims(lastPosition(Hidden), 1), FirstEmbed}, 1);
+    for (int G = 0; G < C.NumCodeGroups - 1; ++G) {
+      if (G > 0) {
+        CodeInput = Predictor->model()->embedCodec(G - 1, Codes.back());
+      }
+      mx::array CodeLogits = Predictor->forward(CodeInput, PredictorCache, G);
+      Codes.push_back(sampleToken(lastPosition(CodeLogits), Opt, nullptr));
+      NextEmbed = NextEmbed + Predictor->model()->embedCodec(G, Codes.back());
+    }
+    Input = TtsPad + NextEmbed;
+    Frames.push_back(mx::concatenate(Codes, 1));
+    mx::eval(Input, Frames.back());
+  }
+  if (Frames.empty()) {
+    return mx::zeros({0, C.NumCodeGroups}, mx::int32);
+  }
+  return mx::concatenate(Frames, 0);
+}
+
+mx::array Qwen3TTS::decode(const mx::array &Codes) {
+  if (Codes.size() == 0) {
+    return mx::zeros({0}, mx::float32);
+  }
+  return Tokenizer->decode(Codes);
+}
+
+mx::array Qwen3TTS::generate(const std::string &Text,
+                             const std::string &Speaker,
+                             const std::string &Language,
+                             const std::string &Instruct,
+                             const std::optional<SamplingOptions> &Options) {
+  return decode(generateCodes(Text, Speaker, Language, Instruct, Options));
+}
+
+} // namespace qwen3_tts
