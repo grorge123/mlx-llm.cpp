@@ -1,4 +1,5 @@
 #include "model/qwen3_tts/qwen3_tts.h"
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -40,6 +41,13 @@ bool writeWav(const std::string &Path, const mx::array &Audio, int SampleRate) {
   writeLE(F, DataBytes, 4);
   F.write(reinterpret_cast<const char *>(Pcm.data<int16_t>()), DataBytes);
   return static_cast<bool>(F);
+}
+
+// Parses all of S as an integer >= Min.
+bool parseInt(const std::string &S, int Min, int &Value) {
+  const char *End = S.data() + S.size();
+  auto [Ptr, Ec] = std::from_chars(S.data(), End, Value);
+  return Ec == std::errc() && Ptr == End && Value >= Min;
 }
 
 void usage(const char *Prog) {
@@ -86,10 +94,15 @@ int main(int Argc, char **Argv) {
       Out = Next();
     } else if (Arg == "--codes-out") {
       CodesOut = Next();
-    } else if (Arg == "--seed") {
-      Seed = std::stoi(Next());
-    } else if (Arg == "--max-tokens") {
-      MaxTokens = std::stoi(Next());
+    } else if (Arg == "--seed" || Arg == "--max-tokens") {
+      const std::string Value = Next();
+      const bool IsSeed = Arg == "--seed";
+      if (!parseInt(Value, IsSeed ? 0 : 1, IsSeed ? Seed : MaxTokens)) {
+        std::cerr << Arg << " expects "
+                  << (IsSeed ? "an integer >= 0" : "an integer >= 1")
+                  << ", got \"" << Value << "\"\n";
+        return 1;
+      }
     } else if (Arg == "--greedy") {
       Greedy = true;
     } else {
@@ -116,11 +129,18 @@ int main(int Argc, char **Argv) {
   if (Codes.ndim() != 2) {
     return 1;
   }
+  if (Codes.shape(0) == 0) {
+    std::cerr << "the model ended the utterance before producing any audio\n";
+    return 1;
+  }
   if (!CodesOut.empty()) {
     mx::save(CodesOut, Codes);
   }
   mx::array Audio = Model->decode(Codes);
   mx::eval(Audio);
+  if (Audio.size() == 0) {
+    return 1;
+  }
   if (!writeWav(Out, Audio, Model->sampleRate())) {
     std::cerr << "could not write " << Out << "\n";
     return 1;
