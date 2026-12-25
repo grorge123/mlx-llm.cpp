@@ -46,6 +46,14 @@ std::string buildQwen2TokenizerJson(const std::filesystem::path &ModelDir) {
       loadBytesFromFile((ModelDir / "vocab.json").string());
   const std::string Merges =
       loadBytesFromFile((ModelDir / "merges.txt").string());
+  // Both files are required: an empty vocab is invalid JSON for the Rust
+  // tokenizer (which aborts instead of reporting it), and without merges
+  // BPE silently splits every word into bytes.
+  if (Vocab.empty() || Merges.empty()) {
+    throw std::runtime_error(
+        "qwen3_tts: vocab.json and merges.txt are required when there is no "
+        "tokenizer.json");
+  }
 
   simdjson::dom::parser Parser;
   simdjson::dom::element Config;

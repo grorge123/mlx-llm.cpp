@@ -8,6 +8,7 @@
 #include <cmath>
 #include <mlx/fast.h>
 #include <mlx/ops.h>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -431,6 +432,19 @@ SpeechTokenizer::SpeechTokenizer(const SpeechTokenizerConfig &Config)
 }
 
 mx::array SpeechTokenizer::decode(const mx::array &Codes) {
+  const DecoderConfig &D = Config.Decoder;
+  if (Codes.ndim() != 2 || Codes.shape(1) != D.NumQuantizers ||
+      !mx::issubdtype(Codes.dtype(), mx::integer)) {
+    throw std::invalid_argument(
+        "speech tokenizer: codes must be integers shaped (T, " +
+        std::to_string(D.NumQuantizers) + ")");
+  }
+  // Out-of-range ids would index past the codebook embeddings.
+  if (Codes.size() > 0 && (mx::min(Codes).item<int>() < 0 ||
+                           mx::max(Codes).item<int>() >= D.CodebookSize)) {
+    throw std::invalid_argument("speech tokenizer: code ids must be in [0, " +
+                                std::to_string(D.CodebookSize) + ")");
+  }
   // (T, Q) -> (1, Q, T)
   mx::array C = mx::expand_dims(mx::transpose(Codes, {1, 0}), 0);
   mx::array Wav =

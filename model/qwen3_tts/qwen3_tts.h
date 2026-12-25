@@ -36,7 +36,8 @@ public:
                           const std::string &Language = "auto",
                           const std::string &Instruct = "",
                           const std::optional<SamplingOptions> &Options = {});
-  // Codes (T, 16) -> float32 waveform at sampleRate().
+  // Codes (T, 16) -> float32 waveform at sampleRate(). Returns an empty
+  // array if the codes have the wrong shape or ids outside the codebook.
   mx::array decode(const mx::array &Codes);
   mx::array generate(const std::string &Text, const std::string &Speaker,
                      const std::string &Language = "auto",
@@ -57,6 +58,8 @@ public:
                                        const std::string &Instruct = "");
 
 private:
+  static std::shared_ptr<Qwen3TTS> loadPretrained(const std::string &ModelPath);
+
   ModelConfig Config;
   SamplingOptions Defaults;
   std::shared_ptr<Talker> TalkerModule;

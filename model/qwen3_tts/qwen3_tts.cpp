@@ -9,7 +9,9 @@
 #include <limits>
 #include <mlx/ops.h>
 #include <mlx/random.h>
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -112,6 +114,50 @@ bool parseJson(const std::filesystem::path &Path, simdjson::dom::parser &Parser,
   return true;
 }
 
+// Cross-field checks for values that are used as indices or loop bounds.
+// Returns a description of the first problem found.
+std::optional<std::string> checkConfig(const ModelConfig &M,
+                                       const SpeechTokenizerConfig &T) {
+  const TalkerConfig &C = M.Talker;
+  const DecoderConfig &D = T.Decoder;
+  auto InRange = [](int Id, int Size) { return Id >= 0 && Id < Size; };
+  if (C.VocabSize <= 1024 || C.VocabSize - 1024 > D.CodebookSize) {
+    return "talker vocab_size " + std::to_string(C.VocabSize) +
+           " does not hold 1024 control ids after the codebook";
+  }
+  if (C.CodePredictor.VocabSize > D.CodebookSize) {
+    return "code predictor vocab_size exceeds the decoder codebook size";
+  }
+  if (C.NumCodeGroups != D.NumQuantizers ||
+      C.CodePredictor.NumCodeGroups != C.NumCodeGroups) {
+    return "num_code_groups does not match the decoder num_quantizers";
+  }
+  if (!InRange(C.CodecEosTokenId, C.VocabSize) ||
+      C.CodecEosTokenId < C.VocabSize - 1024) {
+    return "codec_eos_token_id is outside the control id range";
+  }
+  for (int Id : {C.CodecThinkId, C.CodecNothinkId, C.CodecThinkBosId,
+                 C.CodecThinkEosId, C.CodecPadId, C.CodecBosId}) {
+    if (!InRange(Id, C.VocabSize)) {
+      return "codec control id " + std::to_string(Id) + " is out of range";
+    }
+  }
+  for (const auto *Ids : {&C.SpkId, &C.CodecLanguageId}) {
+    for (const auto &[Name, Id] : *Ids) {
+      if (!InRange(Id, C.VocabSize)) {
+        return "id of \"" + Name + "\" is out of range";
+      }
+    }
+  }
+  for (int Id : {M.ImStartTokenId, M.ImEndTokenId, M.TtsPadTokenId,
+                 M.TtsBosTokenId, M.TtsEosTokenId}) {
+    if (!InRange(Id, C.TextVocabSize)) {
+      return "text token id " + std::to_string(Id) + " is out of range";
+    }
+  }
+  return std::nullopt;
+}
+
 // Returns (1, 1) int32 token ids sampled from Logits (1, V).
 mx::array sampleToken(mx::array Logits, const SamplingOptions &Opt,
                       const std::vector<int> *History) {
@@ -145,11 +191,18 @@ mx::array sampleToken(mx::array Logits, const SamplingOptions &Opt,
     Logits = mx::where(mx::less(Logits, Kth), NegInf, Logits);
   }
   if (Opt.TopP > 0.0f && Opt.TopP < 1.0f) {
+    // Ascending order, so the most likely token is the last column. It is
+    // always kept: otherwise a tiny TopP (or bf16 rounding of the cumulative
+    // sum) can mask every token, and categorical() over all -inf would pick
+    // any id, including suppressed ones. The sum is taken in float32.
     mx::array Order = mx::argsort(Logits, -1);
     mx::array Sorted = mx::take_along_axis(Logits, Order, -1);
-    mx::array Cum = mx::cumsum(mx::softmax(Sorted, -1, true), -1);
-    Sorted =
-        mx::where(mx::greater(Cum, mx::array(1.0f - Opt.TopP)), Sorted, NegInf);
+    mx::array Cum =
+        mx::cumsum(mx::softmax(mx::astype(Sorted, mx::float32), -1, true), -1);
+    mx::array Keep =
+        mx::logical_or(mx::greater(Cum, mx::array(1.0f - Opt.TopP)),
+                       mx::equal(mx::arange(V), mx::array(V - 1)));
+    Sorted = mx::where(Keep, Sorted, NegInf);
     Logits = mx::put_along_axis(Logits, Order, Sorted, -1);
   }
   return mx::reshape(mx::astype(mx::random::categorical(Logits, -1), mx::int32),
@@ -170,6 +223,18 @@ mx::array tokenArray(const std::vector<int> &Ids) {
 
 std::shared_ptr<Qwen3TTS>
 Qwen3TTS::fromPretrained(const std::string &ModelPath) {
+  // Config parsing, safetensors loading and tokenizer construction can all
+  // throw; the contract is a nullptr on failure.
+  try {
+    return loadPretrained(ModelPath);
+  } catch (const std::exception &E) {
+    spdlog::error("qwen3_tts: failed to load {}: {}", ModelPath, E.what());
+    return nullptr;
+  }
+}
+
+std::shared_ptr<Qwen3TTS>
+Qwen3TTS::loadPretrained(const std::string &ModelPath) {
   const std::filesystem::path Dir(ModelPath);
   simdjson::dom::parser Parser;
   simdjson::dom::object Obj;
@@ -195,6 +260,10 @@ Qwen3TTS::fromPretrained(const std::string &ModelPath) {
     return nullptr;
   }
   auto TokenizerConfig = SpeechTokenizerConfig::fromDict(Obj);
+  if (auto Error = checkConfig(Model->Config, TokenizerConfig)) {
+    spdlog::error("qwen3_tts: invalid config: {}", *Error);
+    return nullptr;
+  }
 
   Model->TalkerModule = std::make_shared<Talker>(Model->Config.Talker);
   WeightMap Weights = loadSafetensors(Dir);
@@ -403,7 +472,12 @@ mx::array Qwen3TTS::decode(const mx::array &Codes) {
   if (Codes.size() == 0) {
     return mx::zeros({0}, mx::float32);
   }
-  return Tokenizer->decode(Codes);
+  try {
+    return Tokenizer->decode(Codes);
+  } catch (const std::invalid_argument &E) {
+    spdlog::error("qwen3_tts: {}", E.what());
+    return mx::array({});
+  }
 }
 
 mx::array Qwen3TTS::generate(const std::string &Text,
