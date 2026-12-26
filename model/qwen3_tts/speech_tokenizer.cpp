@@ -422,6 +422,10 @@ mx::array SpeechDecoder::chunkedDecode(const mx::array &Codes, int ChunkSize,
     mx::array Wav = forward(Chunk);
     Wavs.push_back(mx::slice(Wav, {0, Context * TotalUpsample},
                              {Wav.shape(0), Wav.shape(1)}));
+    // Evaluate now so only one chunk's activations are alive at a time;
+    // left lazy, every chunk's graph would be scheduled together at the
+    // final concatenate.
+    mx::eval(Wavs.back());
   }
   return mx::concatenate(Wavs, 1);
 }
@@ -439,9 +443,14 @@ mx::array SpeechTokenizer::decode(const mx::array &Codes) {
         "speech tokenizer: codes must be integers shaped (T, " +
         std::to_string(D.NumQuantizers) + ")");
   }
-  // Out-of-range ids would index past the codebook embeddings.
-  if (Codes.size() > 0 && (mx::min(Codes).item<int>() < 0 ||
-                           mx::max(Codes).item<int>() >= D.CodebookSize)) {
+  // Out-of-range ids would index past the codebook embeddings. Compared as
+  // tensors: item<int>() copies raw bytes, so it would misread int8 / int16 /
+  // int64 ids instead of converting them.
+  if (Codes.size() > 0 &&
+      mx::any(
+          mx::logical_or(mx::less(Codes, mx::array(0)),
+                         mx::greater_equal(Codes, mx::array(D.CodebookSize))))
+          .item<bool>()) {
     throw std::invalid_argument("speech tokenizer: code ids must be in [0, " +
                                 std::to_string(D.CodebookSize) + ")");
   }

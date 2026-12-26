@@ -93,7 +93,6 @@ public:
 
 private:
   bool HasProjection;
-  int NumGroups;
 };
 
 // Two-layer MLP projecting text embeddings to the talker hidden size.

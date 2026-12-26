@@ -40,7 +40,9 @@ bool writeWav(const std::string &Path, const mx::array &Audio, int SampleRate) {
   F.write("data", 4);
   writeLE(F, DataBytes, 4);
   F.write(reinterpret_cast<const char *>(Pcm.data<int16_t>()), DataBytes);
-  return static_cast<bool>(F);
+  // close() flushes; a failure there (e.g. a full disk) must not be missed.
+  F.close();
+  return !F.fail();
 }
 
 // Parses all of S as an integer >= Min.

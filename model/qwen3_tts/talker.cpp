@@ -189,8 +189,7 @@ mx::array CodePredictorModel::embedCodec(int Group, const mx::array &Ids) {
 
 CodePredictor::CodePredictor(const CodePredictorConfig &Config,
                              int TalkerHiddenSize)
-    : HasProjection(Config.HiddenSize != TalkerHiddenSize),
-      NumGroups(Config.NumCodeGroups) {
+    : HasProjection(Config.HiddenSize != TalkerHiddenSize) {
   if (HasProjection) {
     registerModule("small_to_mtp_projection",
                    std::make_shared<nn::Linear>(TalkerHiddenSize,
