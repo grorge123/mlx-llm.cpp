@@ -1,11 +1,11 @@
 # MLX-LLM.cpp
 
-MLX-LLM.cpp is a high-performance C/C++ library for Large Language Models (LLM), Vision-Language Models (VLM), and Whisper ASR inference. It leverages [MLX](https://github.com/ml-explore/mlx) to run efficiently on Apple Silicon hardware.
+MLX-LLM.cpp is a high-performance C/C++ library for Large Language Models (LLM), Vision-Language Models (VLM), Whisper ASR, and Qwen3-TTS text-to-speech inference. It leverages [MLX](https://github.com/ml-explore/mlx) to run efficiently on Apple Silicon hardware.
 
 ## Features
 
 - 🚀 High-performance inference on Apple Silicon
-- 🧠 Support for multiple model architectures (LLM, VLM, ASR)
+- 🧠 Support for multiple model architectures (LLM, VLM, ASR, TTS)
 - 🔧 Quantization support for memory efficiency
 - 🎯 Easy-to-use C++ API
 - 🐍 Python preprocessing utilities
@@ -20,6 +20,7 @@ MLX-LLM.cpp is a high-performance C/C++ library for Large Language Models (LLM),
 | TinyLLaMA | tiny_llama_1.1B_chat_v1.0 | Compact model for edge deployment |
 | Whisper | **All Whisper models** | All sizes (tiny, base, small, medium, large) and variants |
 | Gemma 3 | **All Gemma 3 models** | All sizes (2B, 9B, 27B) with various quantization (bf16, fp16, 4bit, 8bit) |
+| Qwen3-TTS | Qwen3-TTS-12Hz-0.6B-CustomVoice | Text-to-speech with predefined speakers, 24 kHz output |
 
 ## Installation
 
@@ -152,7 +153,21 @@ mkdir whisper-tiny
 
 Refer to `example/whisper.cpp` for implementation details.
 
-### 4. Model Quantization
+### 4. Text-to-Speech (Qwen3-TTS)
+
+Qwen3-TTS 12Hz CustomVoice reads text with one of the built-in speakers (`vivian`, `serena`, `uncle_fu`, `ryan`, `aiden`, `ono_anna`, `sohee`, `eric`, `dylan`) and writes a 24 kHz WAV file. The tokenizer is built from `vocab.json` and `merges.txt`, so the checkpoint can be used as downloaded.
+
+```bash
+git lfs clone https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+
+# From the build directory
+./tts ../Qwen3-TTS-12Hz-0.6B-CustomVoice "Hello from MLX-LLM.cpp." \
+    --speaker ryan --language english --out hello.wav
+```
+
+`--language` accepts `auto`, `chinese`, `english`, `japanese`, `korean`, `german`, `french`, `russian`, `portuguese`, `spanish`, and `italian`. Add `--greedy` for deterministic output and `--seed N` to vary sampling. Refer to `example/tts.cpp` for the C++ API.
+
+### 5. Model Quantization
 
 The library supports 4-bit quantization for memory efficiency:
 
@@ -166,6 +181,7 @@ Model = std::dynamic_pointer_cast<llm::Transformer>(Model->toQuantized(128, 4));
 - `example/llm.cpp` - Text generation with language models
 - `example/vlm.cpp` - Vision-language model inference  
 - `example/whisper.cpp` - Speech recognition
+- `example/tts.cpp` - Text-to-speech with Qwen3-TTS
 - `example/encode.py` - Image and text preprocessing for VLM
 - `example/decode.py` - Token decoding for readable output
 
@@ -206,6 +222,9 @@ git lfs clone https://huggingface.co/openai/whisper-base
 git lfs clone https://huggingface.co/openai/whisper-small
 git lfs clone https://huggingface.co/openai/whisper-medium
 git lfs clone https://huggingface.co/openai/whisper-large-v3
+
+# For Qwen3-TTS
+git lfs clone https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
 ```
 
 ## License

@@ -106,6 +106,11 @@ add_library(
   model/whisper/tokenizer.cpp
   model/whisper/decoding.cpp
   model/whisper_transcribe.cpp
+  model/qwen3_tts/config.cpp
+  model/qwen3_tts/talker.cpp
+  model/qwen3_tts/speech_tokenizer.cpp
+  model/qwen3_tts/tokenizer.cpp
+  model/qwen3_tts/qwen3_tts.cpp
   mlx/base.cpp
   mlx/linear.cpp
   mlx/convolution.cpp
@@ -196,3 +201,8 @@ add_executable(whisper example/whisper.cpp)
 target_include_directories(whisper PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(whisper PUBLIC mlx_cpp)
 target_compile_options(whisper PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(tts example/tts.cpp)
+target_include_directories(tts PUBLIC ${CMAKE_SOURCE_DIR})
+target_link_libraries(tts PUBLIC mlx_cpp)
+target_compile_options(tts PRIVATE -Wall -Wextra -Wpedantic -Werror)
