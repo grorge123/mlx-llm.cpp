@@ -1,20 +1,29 @@
 #pragma once
 
-#include <filesystem>
 #include <memory>
 #include <string>
 #include <tokenizers_cpp.h>
 
 namespace qwen3_tts {
 
-// Loads tokenizer.json if present. Otherwise builds the equivalent
-// Qwen2 tokenizer.json (as transformers' Qwen2Converter does) from
-// vocab.json, merges.txt and the added tokens in tokenizer_config.json,
-// since the Qwen3-TTS checkpoints ship only those files.
-std::unique_ptr<tokenizers::Tokenizer>
-loadQwen2Tokenizer(const std::filesystem::path &ModelDir);
+// Builds the Qwen2 tokenizer.json (as transformers' Qwen2Converter does)
+// from the contents of vocab.json, merges.txt and tokenizer_config.json
+// (for the added tokens), since the Qwen3-TTS checkpoints ship only those
+// files. Throws std::runtime_error on missing or malformed input.
+std::string buildQwen2TokenizerJson(const std::string &Vocab,
+                                    const std::string &Merges,
+                                    const std::string &TokenizerConfig);
 
-// Exposed for testing.
-std::string buildQwen2TokenizerJson(const std::filesystem::path &ModelDir);
+// Creates the tokenizer from the contents of a tokenizer.json. Throws
+// std::runtime_error if the JSON is empty or malformed.
+std::unique_ptr<tokenizers::Tokenizer>
+tokenizerFromJson(const std::string &TokenizerJson);
+
+// Loads the text tokenizer from Path: either a tokenizer.json, or a
+// checkpoint directory, using its tokenizer.json if present and otherwise
+// vocab.json, merges.txt and tokenizer_config.json. Throws
+// std::runtime_error on missing or malformed files.
+std::unique_ptr<tokenizers::Tokenizer>
+loadQwen2Tokenizer(const std::string &Path);
 
 } // namespace qwen3_tts
