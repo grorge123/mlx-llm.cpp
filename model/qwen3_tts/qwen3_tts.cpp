@@ -226,66 +226,103 @@ Qwen3TTS::fromPretrained(const std::string &ModelPath) {
   // Config parsing, safetensors loading and tokenizer construction can all
   // throw; the contract is a nullptr on failure.
   try {
-    return loadPretrained(ModelPath);
+    const std::filesystem::path Dir(ModelPath);
+    simdjson::dom::parser Parser;
+    simdjson::dom::object Obj;
+    if (!parseJson(Dir / "config.json", Parser, Obj)) {
+      spdlog::error("qwen3_tts: could not read {}/config.json", ModelPath);
+      return nullptr;
+    }
+    const ModelConfig Config = ModelConfig::fromDict(Obj);
+    GenerationConfig Generation;
+    if (parseJson(Dir / "generation_config.json", Parser, Obj)) {
+      Generation = GenerationConfig::fromDict(Obj);
+    }
+    if (!parseJson(Dir / "speech_tokenizer" / "config.json", Parser, Obj)) {
+      spdlog::error("qwen3_tts: could not read speech_tokenizer/config.json");
+      return nullptr;
+    }
+    const SpeechTokenizerConfig TokenizerConfig =
+        SpeechTokenizerConfig::fromDict(Obj);
+    WeightMap Weights = loadSafetensors(Dir);
+    for (auto &[Key, Value] : loadSafetensors(Dir / "speech_tokenizer")) {
+      Weights.insert({Key, Value});
+    }
+    return create(Config, TokenizerConfig, Generation, std::move(Weights),
+                  loadQwen2Tokenizer(ModelPath));
   } catch (const std::exception &E) {
     spdlog::error("qwen3_tts: failed to load {}: {}", ModelPath, E.what());
     return nullptr;
   }
 }
 
+std::shared_ptr<Qwen3TTS> Qwen3TTS::create(
+    const ModelConfig &Config, const SpeechTokenizerConfig &TokenizerConfig,
+    const GenerationConfig &Generation, WeightMap Weights,
+    std::unique_ptr<tokenizers::Tokenizer> TextTokenizer) noexcept {
+  // Module construction and weight conversion can throw (e.g. on
+  // inconsistent shapes); the contract is a nullptr on failure.
+  try {
+    return build(Config, TokenizerConfig, Generation, std::move(Weights),
+                 std::move(TextTokenizer));
+  } catch (const std::exception &E) {
+    spdlog::error("qwen3_tts: failed to load: {}", E.what());
+    return nullptr;
+  }
+}
+
 std::shared_ptr<Qwen3TTS>
-Qwen3TTS::loadPretrained(const std::string &ModelPath) {
-  const std::filesystem::path Dir(ModelPath);
-  simdjson::dom::parser Parser;
-  simdjson::dom::object Obj;
-  if (!parseJson(Dir / "config.json", Parser, Obj)) {
-    spdlog::error("qwen3_tts: could not read {}/config.json", ModelPath);
+Qwen3TTS::build(const ModelConfig &Config,
+                const SpeechTokenizerConfig &TokenizerConfig,
+                const GenerationConfig &Generation, WeightMap Weights,
+                std::unique_ptr<tokenizers::Tokenizer> TextTokenizer) {
+  if (Config.TtsModelType != "custom_voice") {
+    spdlog::error("qwen3_tts: only CustomVoice "
+                  "checkpoints are supported, got tts_model_type \"{}\"",
+                  Config.TtsModelType);
     return nullptr;
   }
-  auto Model = std::shared_ptr<Qwen3TTS>(new Qwen3TTS());
-  Model->Config = ModelConfig::fromDict(Obj);
-  if (Model->Config.TtsModelType != "custom_voice") {
-    spdlog::error("qwen3_tts: only CustomVoice checkpoints are supported, got "
-                  "tts_model_type \"{}\"",
-                  Model->Config.TtsModelType);
-    return nullptr;
-  }
-  if (parseJson(Dir / "generation_config.json", Parser, Obj)) {
-    auto G = GenerationConfig::fromDict(Obj);
-    Model->Defaults = {G.Temperature, G.TopK, G.TopP, G.RepetitionPenalty,
-                       G.MaxNewTokens};
-  }
-  if (!parseJson(Dir / "speech_tokenizer" / "config.json", Parser, Obj)) {
-    spdlog::error("qwen3_tts: could not read speech_tokenizer/config.json");
-    return nullptr;
-  }
-  auto TokenizerConfig = SpeechTokenizerConfig::fromDict(Obj);
-  if (auto Error = checkConfig(Model->Config, TokenizerConfig)) {
+  if (auto Error = checkConfig(Config, TokenizerConfig)) {
     spdlog::error("qwen3_tts: invalid config: {}", *Error);
     return nullptr;
   }
+  if (!TextTokenizer) {
+    spdlog::error("qwen3_tts: no text tokenizer");
+    return nullptr;
+  }
+  auto Model = std::shared_ptr<Qwen3TTS>(new Qwen3TTS());
+  Model->Config = Config;
+  Model->Defaults = {Generation.Temperature, Generation.TopK, Generation.TopP,
+                     Generation.RepetitionPenalty, Generation.MaxNewTokens};
 
-  Model->TalkerModule = std::make_shared<Talker>(Model->Config.Talker);
-  WeightMap Weights = loadSafetensors(Dir);
+  // The talker checkpoint prefixes its keys with "talker."; the speech
+  // tokenizer checkpoint holds the "decoder." (and unused "encoder.") keys.
   WeightMap TalkerWeights;
+  WeightMap TokenizerWeights;
   for (auto &[Key, Value] : Weights) {
     if (startsWith(Key, "talker.")) {
       TalkerWeights.insert({Key.substr(7), Value});
+    } else {
+      TokenizerWeights.insert({Key, Value});
     }
   }
   Weights.clear();
+
+  Model->TalkerModule = std::make_shared<Talker>(Config.Talker);
   if (!loadInto(*Model->TalkerModule, TalkerWeights, "talker")) {
     return nullptr;
   }
-
   Model->Tokenizer = std::make_shared<SpeechTokenizer>(TokenizerConfig);
   if (!loadInto(*Model->Tokenizer,
-                prepareSpeechTokenizerWeights(
-                    loadSafetensors(Dir / "speech_tokenizer")),
+                prepareSpeechTokenizerWeights(TokenizerWeights),
                 "speech tokenizer")) {
     return nullptr;
   }
-  Model->TextTokenizer = loadQwen2Tokenizer(Dir);
+  Model->TextTokenizer = std::move(TextTokenizer);
+  // Registered after loading: registration renames the submodules, which
+  // would prefix their own weight keys.
+  Model->registerModule("talker", Model->TalkerModule);
+  Model->registerModule("speech_tokenizer", Model->Tokenizer);
   return Model;
 }
 
