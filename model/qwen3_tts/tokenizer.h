@@ -19,7 +19,7 @@ std::string buildQwen2TokenizerJson(const std::string &Vocab,
 std::unique_ptr<tokenizers::Tokenizer>
 tokenizerFromJson(const std::string &TokenizerJson);
 
-// Loads the text tokenizer from Path: either a tokenizer.json, or a
+// Loads the text tokenizer from Path: either a tokenizer.json file, or a
 // checkpoint directory, using its tokenizer.json if present and otherwise
 // vocab.json, merges.txt and tokenizer_config.json. Throws
 // std::runtime_error on missing or malformed files.

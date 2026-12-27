@@ -126,10 +126,11 @@ tokenizerFromJson(const std::string &TokenizerJson) {
 
 std::unique_ptr<tokenizers::Tokenizer>
 loadQwen2Tokenizer(const std::string &Path) {
-  if (endsWith(Path, ".json")) {
+  const std::filesystem::path Dir(Path);
+  // Ask the filesystem: a directory may well be named "*.json".
+  if (!std::filesystem::is_directory(Dir)) {
     return tokenizerFromJson(loadBytesFromFile(Path));
   }
-  const std::filesystem::path Dir(Path);
   if (std::filesystem::exists(Dir / "tokenizer.json")) {
     return tokenizerFromJson(
         loadBytesFromFile((Dir / "tokenizer.json").string()));
