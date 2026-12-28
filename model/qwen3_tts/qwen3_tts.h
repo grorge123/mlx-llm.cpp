@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <tokenizers_cpp.h>
+#include <unordered_map>
 #include <vector>
 
 namespace qwen3_tts {
@@ -26,9 +27,24 @@ struct SamplingOptions {
 // The talker predicts codebook 0 of each 80 ms frame; the code predictor
 // fills in codebooks 1..15; the speech tokenizer decoder turns the codes into
 // 24 kHz audio.
-class Qwen3TTS {
+class Qwen3TTS : public nn::Module {
 public:
+  using WeightMap = std::unordered_map<std::string, mx::array>;
+
+  // Loads a checkpoint directory: config.json, generation_config.json,
+  // model.safetensors, speech_tokenizer/{config.json,model.safetensors} and
+  // the text tokenizer files. Returns nullptr, after logging the reason, if
+  // anything is missing or invalid.
   static std::shared_ptr<Qwen3TTS> fromPretrained(const std::string &ModelPath);
+  // Builds the model from parsed configs, the weights of both checkpoints
+  // (model.safetensors with its "talker." keys and
+  // speech_tokenizer/model.safetensors) and the text tokenizer. Returns
+  // nullptr, after logging the reason, if anything is missing or invalid.
+  static std::shared_ptr<Qwen3TTS>
+  create(const ModelConfig &Config,
+         const SpeechTokenizerConfig &TokenizerConfig,
+         const GenerationConfig &Generation, WeightMap Weights,
+         std::unique_ptr<tokenizers::Tokenizer> TextTokenizer) noexcept;
 
   // Returns the frames as an int32 array of shape (T, 16), or an empty
   // array if the request is invalid.
@@ -58,7 +74,10 @@ public:
                                        const std::string &Instruct = "");
 
 private:
-  static std::shared_ptr<Qwen3TTS> loadPretrained(const std::string &ModelPath);
+  static std::shared_ptr<Qwen3TTS>
+  build(const ModelConfig &Config, const SpeechTokenizerConfig &TokenizerConfig,
+        const GenerationConfig &Generation, WeightMap Weights,
+        std::unique_ptr<tokenizers::Tokenizer> TextTokenizer);
 
   ModelConfig Config;
   SamplingOptions Defaults;

@@ -3,6 +3,7 @@
 #include "simdjson.h"
 #include "spdlog/spdlog.h"
 #include <cstdio>
+#include <filesystem>
 #include <sstream>
 #include <stdexcept>
 
@@ -41,11 +42,9 @@ constexpr const char *ByteLevel =
 
 } // namespace
 
-std::string buildQwen2TokenizerJson(const std::filesystem::path &ModelDir) {
-  const std::string Vocab =
-      loadBytesFromFile((ModelDir / "vocab.json").string());
-  const std::string Merges =
-      loadBytesFromFile((ModelDir / "merges.txt").string());
+std::string buildQwen2TokenizerJson(const std::string &Vocab,
+                                    const std::string &Merges,
+                                    const std::string &TokenizerConfig) {
   // Both files are required: an empty vocab is invalid JSON for the Rust
   // tokenizer (which aborts instead of reporting it), and without merges
   // BPE silently splits every word into bytes.
@@ -57,8 +56,9 @@ std::string buildQwen2TokenizerJson(const std::filesystem::path &ModelDir) {
 
   simdjson::dom::parser Parser;
   simdjson::dom::element Config;
-  if (Parser.load((ModelDir / "tokenizer_config.json").string()).get(Config)) {
-    throw std::runtime_error("qwen3_tts: could not read tokenizer_config.json");
+  if (Parser.parse(TokenizerConfig).get(Config)) {
+    throw std::runtime_error(
+        "qwen3_tts: could not parse tokenizer_config.json");
   }
 
   std::ostringstream Out;
@@ -108,34 +108,37 @@ std::string buildQwen2TokenizerJson(const std::filesystem::path &ModelDir) {
   return Out.str();
 }
 
-namespace {
-
 // tokenizers-cpp unwraps its JSON parse in Rust and aborts the process on
 // failure, so obviously broken input (an empty or truncated file, a Git LFS
 // pointer) is rejected here first. Field-level errors still reach Rust; that
 // needs a fallible constructor in tokenizers-cpp.
 std::unique_ptr<tokenizers::Tokenizer>
-fromCheckedJson(const std::string &Json, const std::string &What) {
+tokenizerFromJson(const std::string &TokenizerJson) {
   simdjson::dom::parser Parser;
   simdjson::dom::element Doc;
-  if (Json.empty() || Parser.parse(Json).get(Doc) || !Doc.is_object() ||
-      !Doc["model"].is_object()) {
-    throw std::runtime_error("qwen3_tts: " + What +
-                             " is not a valid tokenizer definition");
+  if (TokenizerJson.empty() || Parser.parse(TokenizerJson).get(Doc) ||
+      !Doc.is_object() || !Doc["model"].is_object()) {
+    throw std::runtime_error(
+        "qwen3_tts: the tokenizer is not a valid tokenizer definition");
   }
-  return tokenizers::Tokenizer::FromBlobJSON(Json);
+  return tokenizers::Tokenizer::FromBlobJSON(TokenizerJson);
 }
 
-} // namespace
-
 std::unique_ptr<tokenizers::Tokenizer>
-loadQwen2Tokenizer(const std::filesystem::path &ModelDir) {
-  const auto Json = ModelDir / "tokenizer.json";
-  if (std::filesystem::exists(Json)) {
-    return fromCheckedJson(loadBytesFromFile(Json.string()), "tokenizer.json");
+loadQwen2Tokenizer(const std::string &Path) {
+  const std::filesystem::path Dir(Path);
+  // Ask the filesystem: a directory may well be named "*.json".
+  if (!std::filesystem::is_directory(Dir)) {
+    return tokenizerFromJson(loadBytesFromFile(Path));
   }
-  return fromCheckedJson(buildQwen2TokenizerJson(ModelDir),
-                         "the tokenizer built from vocab.json / merges.txt");
+  if (std::filesystem::exists(Dir / "tokenizer.json")) {
+    return tokenizerFromJson(
+        loadBytesFromFile((Dir / "tokenizer.json").string()));
+  }
+  return tokenizerFromJson(buildQwen2TokenizerJson(
+      loadBytesFromFile((Dir / "vocab.json").string()),
+      loadBytesFromFile((Dir / "merges.txt").string()),
+      loadBytesFromFile((Dir / "tokenizer_config.json").string())));
 }
 
 } // namespace qwen3_tts
