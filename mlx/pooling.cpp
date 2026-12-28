@@ -20,7 +20,7 @@ makePaddingPairs(const std::vector<int> &Pads) {
   return Pairs;
 }
 std::vector<std::pair<int, int>>
-makePadShape(const std::vector<std::pair<int, int>> &Padding, int TotalDims) {
+makePadShape(const std::vector<std::pair<int, int>> &Padding) {
   std::vector<std::pair<int, int>> PadShape;
   PadShape.push_back({0, 0});
   for (auto &P : Padding) {
@@ -66,7 +66,7 @@ mx::array slidingWindows(const mx::array &X,
         X.ndim());
     assumingUnreachable();
   }
-  auto Shape = X.shape();
+  mx::Shape Shape = X.shape();
   size_t SpatialDimsCount = Shape.size() - 2;
   if (SpatialDimsCount != WindowShape.size() ||
       WindowShape.size() != WindowStrides.size()) {
@@ -87,7 +87,7 @@ mx::array slidingWindows(const mx::array &X,
   if (UseNonOverlap)
     return nonOverlappingSlidingWindows(X, Shape, WindowShape);
   size_t N = Shape.size();
-  std::vector<int> BaseStrides(N);
+  mx::Strides BaseStrides(N);
   BaseStrides[N - 1] = 1;
   for (int I = N - 2; I >= 0; I--) {
     BaseStrides[I] = Shape[I + 1] * BaseStrides[I + 1];
@@ -110,12 +110,13 @@ mx::array slidingWindows(const mx::array &X,
   }
   return mx::as_strided(X, FinalShape, FinalStrides, 0);
 }
-Pool::Pool(const std::function<mx::array(const mx::array &,
-                                         const std::vector<int> &)> &PoolingFn,
-           const std::vector<int> &KernelSizes, const std::vector<int> &Strides,
-           const std::vector<std::pair<int, int>> &Paddings, int PadValue)
-    : PoolingFunction(PoolingFn), KernelSize(KernelSizes), Stride(Strides),
-      Padding(Paddings), PaddingValue(PadValue) {
+Pool::Pool(
+    const std::function<mx::array(const mx::array &, const std::vector<int> &)>
+        &PoolingFunction,
+    const std::vector<int> &KernelSize, const std::vector<int> &Stride,
+    const std::vector<std::pair<int, int>> &Padding, int PaddingValue)
+    : PoolingFunction(PoolingFunction), KernelSize(KernelSize), Stride(Stride),
+      Padding(Padding), PaddingValue(PaddingValue) {
   int N = KernelSize.size();
   for (int I = -(N + 1); I < -1; I++) {
     Axes.push_back(I);
@@ -132,8 +133,7 @@ mx::array Pool::forward(const mx::array &X) {
     }
   }
   if (NeedPad) {
-    std::vector<std::pair<int, int>> PadShape =
-        makePadShape(Padding, X.shape().size());
+    std::vector<std::pair<int, int>> PadShape = makePadShape(Padding);
     Out = mx::pad(Out, PadShape, mx::array(PaddingValue));
   }
   Out = slidingWindows(Out, KernelSize, Stride);

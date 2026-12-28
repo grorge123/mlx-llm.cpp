@@ -210,7 +210,7 @@ public:
         bool Norm = false);
   std::tuple<mx::array,
              std::optional<std::vector<std::tuple<mx::array, mx::array>>>>
-  forward(mx::array Input,
+  forward(const mx::array &Input,
           std::optional<std::vector<std::tuple<mx::array, mx::array>>>
               KVCachePar = {});
   std::tuple<mx::array,

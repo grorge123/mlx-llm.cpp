@@ -115,7 +115,7 @@ mx::array padOrTrim(const mx::array &Array, int Length, int Axis) {
 
   if (Shape[ActualAxis] > Length) {
     mx::Shape Start(Shape.size(), 0);
-    auto End = Shape;
+    mx::Shape End = Shape;
     mx::Shape Strides(Shape.size(), 1);
     End[ActualAxis] = Length;
     return mx::slice(Array, Start, End, Strides);
@@ -153,7 +153,7 @@ mx::array stft(const mx::array &X, const mx::array &Window, int NPerseg = 256,
     if (PadMode == "reflect") {
       // x[1:padding+1][::-1]
       mx::Shape Start(X.shape().size(), 0);
-      auto End = X.shape();
+      mx::Shape End = X.shape();
       mx::Shape Strides(X.shape().size(), 1);
 
       Start[0] = 1;
@@ -180,7 +180,7 @@ mx::array stft(const mx::array &X, const mx::array &Window, int NPerseg = 256,
 }
 
 mx::array melFilters(int NMels) {
-  // Load precomputed mel filters from file
+  // Load precomputed mel filters from a file.
   if (NMels != 80 && NMels != 128) {
     spdlog::error("Unsupported number of mel filters: {}", NMels);
     assumingUnreachable();
@@ -311,7 +311,7 @@ decodeWithFallback(const std::shared_ptr<whisper::Whisper> &Model,
   return Result;
 }
 
-// Word-level timestamp functions
+// Word-level timestamp functions.
 void addWordTimestamps(std::vector<TranscribeSegment> &Segments,
                        const std::shared_ptr<whisper::Whisper> &Model,
                        std::unique_ptr<whisper::Tokenizer> &Tokenizer,
@@ -320,8 +320,8 @@ void addWordTimestamps(std::vector<TranscribeSegment> &Segments,
                        const std::string &AppendPunctuations,
                        float LastSpeechTimestamp) {
 
-  // This is a simplified implementation
-  // Full implementation would use cross-attention patterns and DTW
+  // This is a simplified implementation.
+  // A full implementation would use cross-attention patterns and DTW.
   for (auto &Segment : Segments) {
     if (!Segment.Tokens.empty()) {
       float Duration = Segment.End - Segment.Start;
@@ -549,7 +549,7 @@ transcribe(const std::variant<std::string, mx::array> &Audio,
 
       // Extract mel segment
       mx::Shape Start(Mel.shape().size(), 0);
-      auto End = Mel.shape();
+      mx::Shape End = Mel.shape();
       Start[0] = Seek;
       End[0] = Seek + SegmentSize;
       auto MelSegment = mx::slice(Mel, Start, End);

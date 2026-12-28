@@ -301,7 +301,7 @@ TextDecoder::forward(
     Offset = KvCache->at(0).first->first.shape(1);
   }
   mx::Shape Start(Parameters.at("positional_embedding").shape().size(), 0);
-  auto End = Parameters.at("positional_embedding").shape();
+  mx::Shape End = Parameters.at("positional_embedding").shape();
   Start[0] = Offset;
   End[0] = Offset + X.shape(-1);
 

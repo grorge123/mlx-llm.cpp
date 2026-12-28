@@ -158,7 +158,7 @@ Transformer::embed(
 std::tuple<mx::array,
            std::optional<std::vector<std::tuple<mx::array, mx::array>>>>
 Transformer::forward(
-    mx::array Input,
+    const mx::array &Input,
     std::optional<std::vector<std::tuple<mx::array, mx::array>>> KVCachePar) {
   auto [X, KVCache] = embed(Input, KVCachePar, true);
   mx::array Out({});
@@ -176,7 +176,7 @@ std::tuple<mx::array,
            std::optional<std::vector<std::tuple<mx::array, mx::array>>>>
 Transformer::stepGenerate(const mx::array &Input, std::optional<float> Temp) {
   // Reshape Input to input[:, None]
-  auto ReshapeDim = Input.shape();
+  mx::Shape ReshapeDim = Input.shape();
   ReshapeDim.insert(ReshapeDim.begin(), 1);
   auto [Logits, KVCache] = forward(reshape(Input, ReshapeDim));
   const int H = Logits.shape()[1] - 1;
@@ -199,7 +199,7 @@ Transformer::nextStepGenerate(
     const mx::array &Y, std::optional<float> Temp,
     std::optional<std::vector<std::tuple<mx::array, mx::array>>> KVCachePar) {
   // Reshape Y to y[:, None]
-  auto ReshapeDim = Y.shape();
+  mx::Shape ReshapeDim = Y.shape();
   ReshapeDim.insert(ReshapeDim.begin() + 1, 1);
   auto [Logits, KVCache] = forward(reshape(Y, ReshapeDim), KVCachePar);
   Logits = squeeze(Logits, 1);
