@@ -391,6 +391,11 @@ std::vector<int> Module::generate(
     PixelValues = *std::get_if<mx::array>(&Kwargs.find("pixel_values")->second);
     Mask = *std::get_if<mx::array>(&Kwargs.find("mask")->second);
   }
+  if (Mask.size() > 0 &&
+      !mx::any(mx::not_equal(Mask, mx::array(0))).item<bool>()) {
+    spdlog::error("The attention mask has no unmasked tokens.");
+    return {};
+  }
   // Generate_state
   // Initialize cache
   std::vector<std::shared_ptr<BaseCache>> Cache;

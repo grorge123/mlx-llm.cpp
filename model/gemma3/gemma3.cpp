@@ -1,12 +1,12 @@
 #include "gemma3.h"
 #include "embedding.h"
 #include "language.h"
+#include "spdlog/spdlog.h"
 #include "vision.h"
 #include <filesystem>
 #include <memory>
 #include <mlx/array.h>
 #include <mlx/ops.h>
-#include <stdexcept>
 #include <vector>
 namespace gemma3 {
 
@@ -180,8 +180,8 @@ std::pair<mx::array, mx::array> dropEdgePadding(const mx::array &InputIds,
     ++First;
   }
   if (First == N) {
-    throw std::invalid_argument(
-        "gemma3: the attention mask has no unmasked tokens");
+    spdlog::error("gemma3: the attention mask has no unmasked tokens.");
+    return {InputIds, Mask};
   }
   int End = N;
   while (!KeepData[End - 1]) {
