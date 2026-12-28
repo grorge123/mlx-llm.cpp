@@ -61,7 +61,7 @@ std::tuple<mx::array, mx::array> KVCache::fetch() const {
 
 void KVCache::update(const mx::array &NewKeys, const mx::array &NewValues) {
   int Prev = Offset;
-  auto NewShape = NewKeys.shape();
+  mx::Shape NewShape = NewKeys.shape();
   int NewLen = NewShape[2];
 
   if (Keys.size() == 0 || (Prev + NewLen) > Keys.shape()[2]) {
@@ -196,7 +196,7 @@ std::tuple<mx::array, mx::array>
 RotatingKVCache::updateInPlace(const mx::array &NewKeys,
                                const mx::array &NewValues) {
   // May not have hit the max size yet, so potentially keep growing the cache
-  auto KeysShape = NewKeys.shape();
+  mx::Shape KeysShape = NewKeys.shape();
   int B = KeysShape[0];
   int NKVHeads = KeysShape[1];
   int S = KeysShape[2];
@@ -237,9 +237,9 @@ RotatingKVCache::updateInPlace(const mx::array &NewKeys,
   }
 
   // Assign
-  auto KeysEnd = Keys.shape();
+  mx::Shape KeysEnd = Keys.shape();
   mx::Shape Start(KeysEnd.size(), 0);
-  auto ValuesEnd = Values.shape();
+  mx::Shape ValuesEnd = Values.shape();
   mx::Shape Stride(KeysEnd.size(), 1);
   Start[Start.size() - 2] = Idx;
   KeysEnd[KeysEnd.size() - 2] = Idx + S;
@@ -446,7 +446,7 @@ std::vector<int> Module::generate(
   }
 
   auto Step = [&](mx::array Y) -> std::tuple<mx::array, mx::array> {
-    auto NewShape = Y.shape();
+    mx::Shape NewShape = Y.shape();
     NewShape.insert(NewShape.begin(), 1);
     // TODO: handle decoder_input_ids
     auto Outputs = std::dynamic_pointer_cast<vlm::LanguageModel>(

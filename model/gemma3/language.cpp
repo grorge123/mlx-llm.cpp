@@ -167,7 +167,7 @@ mx::array Attention::forward(
   int KeyLen = Keys.shape(-2);
   if (M.has_value() && M->shape(-1) > KeyLen) {
     mx::Shape Start(M->ndim(), 0);
-    auto End = M->shape();
+    mx::Shape End = M->shape();
     Start.back() = End.back() - KeyLen;
     M = mx::slice(M.value(), Start, End);
   }

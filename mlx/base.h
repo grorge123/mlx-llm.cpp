@@ -16,6 +16,8 @@ public:
   std::string Name;
   std::unordered_map<std::string, mx::array> Parameters{};
   std::unordered_map<std::string, std::shared_ptr<Module>> Submodules{};
+
+  virtual ~Module() = default;
   mx::array &registerParameter(const std::string &ParamName, mx::array &&W);
   std::unordered_map<std::string, mx::array>
   getWeigts(const std::string &Prefix = "model");
