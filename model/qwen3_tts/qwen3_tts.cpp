@@ -484,13 +484,16 @@ Qwen3TTS::generateCodes(const std::string &Text, const std::string &Speaker,
   auto TalkerModel = TalkerModule->model();
   auto Predictor = TalkerModule->codePredictor();
 
-  // Codebook 0 may only be an audio code (< vocab - 1024) or EOS.
+  // Codebook 0 may only be an audio code (< vocab - 1024) or EOS, and EOS
+  // only after MinFrames frames, as min_new_tokens of the reference
+  // implementation.
+  constexpr int MinFrames = 2;
   std::vector<float> Suppress(C.VocabSize, 0.0f);
   for (int I = C.VocabSize - 1024; I < C.VocabSize; ++I) {
-    if (I != C.CodecEosTokenId) {
-      Suppress[I] = -std::numeric_limits<float>::infinity();
-    }
+    Suppress[I] = -std::numeric_limits<float>::infinity();
   }
+  const mx::array EarlyMask(Suppress.data(), {1, C.VocabSize});
+  Suppress[C.CodecEosTokenId] = 0.0f;
   const mx::array SuppressMask(Suppress.data(), {1, C.VocabSize});
   const mx::array TtsPad =
       TalkerModule->embedText(tokenArray({Config.TtsPadTokenId}));
@@ -501,9 +504,9 @@ Qwen3TTS::generateCodes(const std::string &Text, const std::string &Speaker,
   mx::array Input = *Prompt;
   for (int Step = 0; Step < Opt.MaxNewTokens; ++Step) {
     auto [Logits, Hidden] = TalkerModule->forward(Input, Cache);
-    mx::array First = sampleToken(lastPosition(Logits) +
-                                      mx::astype(SuppressMask, Logits.dtype()),
-                                  Opt, &History);
+    const mx::array &Mask = Step < MinFrames ? EarlyMask : SuppressMask;
+    mx::array First = sampleToken(
+        lastPosition(Logits) + mx::astype(Mask, Logits.dtype()), Opt, &History);
     mx::eval(First);
     const int FirstId = First.item<int>();
     if (FirstId == C.CodecEosTokenId) {
