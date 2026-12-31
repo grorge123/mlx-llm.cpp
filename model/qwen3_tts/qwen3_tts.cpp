@@ -155,6 +155,24 @@ std::optional<std::string> checkConfig(const ModelConfig &M,
       return "text token id " + std::to_string(Id) + " is out of range";
     }
   }
+  if (T.OutputSampleRate <= 0) {
+    return "output_sample_rate must be positive";
+  }
+  // Each frame decodes to decode_upsample_rate samples, the product of the
+  // upsampling factors of the decoder.
+  int64_t Upsample = 1;
+  for (const auto *Factors : {&D.UpsampleRates, &D.UpsamplingRatios}) {
+    for (int Factor : *Factors) {
+      if (Factor <= 0 || Upsample * Factor > T.DecodeUpsampleRate) {
+        return "the upsampling factors do not multiply to "
+               "decode_upsample_rate";
+      }
+      Upsample *= Factor;
+    }
+  }
+  if (Upsample != T.DecodeUpsampleRate) {
+    return "the upsampling factors do not multiply to decode_upsample_rate";
+  }
   return std::nullopt;
 }
 

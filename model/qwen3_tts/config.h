@@ -8,6 +8,9 @@
 
 namespace qwen3_tts {
 
+// The fromDict functions throw std::invalid_argument when a present field
+// has the wrong type or does not fit; absent and null fields keep defaults.
+
 struct CodePredictorConfig {
   int VocabSize = 2048;
   int HiddenSize = 1024;

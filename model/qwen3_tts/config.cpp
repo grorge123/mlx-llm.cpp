@@ -1,64 +1,115 @@
 #include "config.h"
 
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
 namespace qwen3_tts {
 namespace {
 
+// A key that is absent or null keeps its default. A present value of the
+// wrong type, or one that does not fit the field, is an error: a silent
+// default could change the voice or the playback rate.
+[[noreturn]] void badField(const char *Key, const char *Expected) {
+  throw std::invalid_argument(std::string("config field \"") + Key +
+                              "\" must be " + Expected);
+}
+
+std::optional<simdjson::dom::element> field(const simdjson::dom::object &Obj,
+                                            const char *Key) {
+  auto R = Obj[Key];
+  if (R.error() || R.value().is_null()) {
+    return std::nullopt;
+  }
+  return R.value();
+}
+
+int toInt(simdjson::dom::element V, const char *Key) {
+  auto R = V.get_int64();
+  if (R.error() || R.value() < std::numeric_limits<int>::min() ||
+      R.value() > std::numeric_limits<int>::max()) {
+    badField(Key, "a 32-bit integer");
+  }
+  return static_cast<int>(R.value());
+}
+
 void readInt(const simdjson::dom::object &Obj, const char *Key, int &Out) {
-  auto R = Obj[Key].get_int64();
-  if (!R.error()) {
-    Out = static_cast<int>(R.value());
+  if (auto V = field(Obj, Key)) {
+    Out = toInt(*V, Key);
   }
 }
 
 void readFloat(const simdjson::dom::object &Obj, const char *Key, float &Out) {
-  // JSON numbers such as 1000000 parse as integers.
-  auto R = Obj[Key].get_double();
-  if (!R.error()) {
-    Out = static_cast<float>(R.value());
-    return;
-  }
-  auto I = Obj[Key].get_int64();
-  if (!I.error()) {
-    Out = static_cast<float>(I.value());
+  if (auto V = field(Obj, Key)) {
+    // JSON numbers such as 1000000 parse as integers.
+    double D;
+    if (auto R = V->get_double(); !R.error()) {
+      D = R.value();
+    } else if (auto I = V->get_int64(); !I.error()) {
+      D = static_cast<double>(I.value());
+    } else {
+      badField(Key, "a number");
+    }
+    if (!(std::fabs(D) <= std::numeric_limits<float>::max())) {
+      badField(Key, "a finite 32-bit float");
+    }
+    Out = static_cast<float>(D);
   }
 }
 
 void readBool(const simdjson::dom::object &Obj, const char *Key, bool &Out) {
-  auto R = Obj[Key].get_bool();
-  if (!R.error()) {
+  if (auto V = field(Obj, Key)) {
+    auto R = V->get_bool();
+    if (R.error()) {
+      badField(Key, "a boolean");
+    }
     Out = R.value();
   }
 }
 
 void readString(const simdjson::dom::object &Obj, const char *Key,
                 std::string &Out) {
-  auto R = Obj[Key].get_string();
-  if (!R.error()) {
+  if (auto V = field(Obj, Key)) {
+    auto R = V->get_string();
+    if (R.error()) {
+      badField(Key, "a string");
+    }
     Out = std::string(R.value());
   }
 }
 
+std::optional<simdjson::dom::object>
+readObject(const simdjson::dom::object &Obj, const char *Key) {
+  if (auto V = field(Obj, Key)) {
+    auto R = V->get_object();
+    if (R.error()) {
+      badField(Key, "an object");
+    }
+    return R.value();
+  }
+  return std::nullopt;
+}
+
 void readIntList(const simdjson::dom::object &Obj, const char *Key,
                  std::vector<int> &Out) {
-  auto R = Obj[Key].get_array();
-  if (R.error()) {
-    return;
-  }
-  Out.clear();
-  for (auto V : R.value()) {
-    Out.push_back(static_cast<int>(V.get_int64().value()));
+  if (auto V = field(Obj, Key)) {
+    auto R = V->get_array();
+    if (R.error()) {
+      badField(Key, "an array of integers");
+    }
+    Out.clear();
+    for (auto E : R.value()) {
+      Out.push_back(toInt(E, Key));
+    }
   }
 }
 
 void readIntMap(const simdjson::dom::object &Obj, const char *Key,
                 std::map<std::string, int> &Out) {
-  auto R = Obj[Key].get_object();
-  if (R.error()) {
-    return;
-  }
-  for (auto Field : R.value()) {
-    Out[std::string(Field.key)] =
-        static_cast<int>(Field.value.get_int64().value());
+  if (auto M = readObject(Obj, Key)) {
+    for (auto Field : *M) {
+      Out[std::string(Field.key)] = toInt(Field.value, Key);
+    }
   }
 }
 
@@ -83,9 +134,8 @@ CodePredictorConfig::fromDict(const simdjson::dom::object &Obj) {
 
 TalkerConfig TalkerConfig::fromDict(const simdjson::dom::object &Obj) {
   TalkerConfig C;
-  auto CP = Obj["code_predictor_config"].get_object();
-  if (!CP.error()) {
-    C.CodePredictor = CodePredictorConfig::fromDict(CP.value());
+  if (auto CP = readObject(Obj, "code_predictor_config")) {
+    C.CodePredictor = CodePredictorConfig::fromDict(*CP);
   }
   readInt(Obj, "vocab_size", C.VocabSize);
   readInt(Obj, "hidden_size", C.HiddenSize);
@@ -96,9 +146,8 @@ TalkerConfig TalkerConfig::fromDict(const simdjson::dom::object &Obj) {
   readInt(Obj, "head_dim", C.HeadDim);
   readFloat(Obj, "rms_norm_eps", C.RmsNormEps);
   readFloat(Obj, "rope_theta", C.RopeTheta);
-  auto Rope = Obj["rope_scaling"].get_object();
-  if (!Rope.error()) {
-    readIntList(Rope.value(), "mrope_section", C.MropeSection);
+  if (auto Rope = readObject(Obj, "rope_scaling")) {
+    readIntList(*Rope, "mrope_section", C.MropeSection);
   }
   readBool(Obj, "attention_bias", C.AttentionBias);
   readInt(Obj, "num_code_groups", C.NumCodeGroups);
@@ -113,12 +162,13 @@ TalkerConfig TalkerConfig::fromDict(const simdjson::dom::object &Obj) {
   readInt(Obj, "codec_bos_id", C.CodecBosId);
   readIntMap(Obj, "codec_language_id", C.CodecLanguageId);
   readIntMap(Obj, "spk_id", C.SpkId);
-  auto Dialect = Obj["spk_is_dialect"].get_object();
-  if (!Dialect.error()) {
-    for (auto Field : Dialect.value()) {
-      auto S = Field.value.get_string();
-      if (!S.error()) {
+  // A speaker maps to its dialect name, or to false.
+  if (auto Dialect = readObject(Obj, "spk_is_dialect")) {
+    for (auto Field : *Dialect) {
+      if (auto S = Field.value.get_string(); !S.error()) {
         C.SpkIsDialect[std::string(Field.key)] = std::string(S.value());
+      } else if (auto B = Field.value.get_bool(); B.error() || B.value()) {
+        badField("spk_is_dialect", "an object of strings or false");
       }
     }
   }
@@ -152,9 +202,8 @@ DecoderConfig DecoderConfig::fromDict(const simdjson::dom::object &Obj) {
 SpeechTokenizerConfig
 SpeechTokenizerConfig::fromDict(const simdjson::dom::object &Obj) {
   SpeechTokenizerConfig C;
-  auto D = Obj["decoder_config"].get_object();
-  if (!D.error()) {
-    C.Decoder = DecoderConfig::fromDict(D.value());
+  if (auto D = readObject(Obj, "decoder_config")) {
+    C.Decoder = DecoderConfig::fromDict(*D);
   }
   readInt(Obj, "output_sample_rate", C.OutputSampleRate);
   readInt(Obj, "decode_upsample_rate", C.DecodeUpsampleRate);
@@ -163,9 +212,8 @@ SpeechTokenizerConfig::fromDict(const simdjson::dom::object &Obj) {
 
 ModelConfig ModelConfig::fromDict(const simdjson::dom::object &Obj) {
   ModelConfig C;
-  auto T = Obj["talker_config"].get_object();
-  if (!T.error()) {
-    C.Talker = TalkerConfig::fromDict(T.value());
+  if (auto T = readObject(Obj, "talker_config")) {
+    C.Talker = TalkerConfig::fromDict(*T);
   }
   readString(Obj, "tts_model_size", C.TtsModelSize);
   readString(Obj, "tts_model_type", C.TtsModelType);
