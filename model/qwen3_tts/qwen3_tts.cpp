@@ -155,6 +155,24 @@ std::optional<std::string> checkConfig(const ModelConfig &M,
       return "text token id " + std::to_string(Id) + " is out of range";
     }
   }
+  if (T.OutputSampleRate <= 0) {
+    return "output_sample_rate must be positive";
+  }
+  // Each frame decodes to decode_upsample_rate samples, the product of the
+  // upsampling factors of the decoder.
+  int64_t Upsample = 1;
+  for (const auto *Factors : {&D.UpsampleRates, &D.UpsamplingRatios}) {
+    for (int Factor : *Factors) {
+      if (Factor <= 0 || Upsample * Factor > T.DecodeUpsampleRate) {
+        return "the upsampling factors do not multiply to "
+               "decode_upsample_rate";
+      }
+      Upsample *= Factor;
+    }
+  }
+  if (Upsample != T.DecodeUpsampleRate) {
+    return "the upsampling factors do not multiply to decode_upsample_rate";
+  }
   return std::nullopt;
 }
 
@@ -289,6 +307,18 @@ Qwen3TTS::build(const ModelConfig &Config,
   if (!TextTokenizer) {
     spdlog::error("qwen3_tts: no text tokenizer");
     return nullptr;
+  }
+  // The prompt template is tokenized as text, so the tokenizer must give its
+  // role markers the ids the model was trained with.
+  for (const auto &[Token, Id] :
+       {std::pair<const char *, int>{"<|im_start|>", Config.ImStartTokenId},
+        std::pair<const char *, int>{"<|im_end|>", Config.ImEndTokenId}}) {
+    if (TextTokenizer->TokenToId(Token) != Id) {
+      spdlog::error("qwen3_tts: the tokenizer gives {} the id {}, but the "
+                    "model expects {}",
+                    Token, TextTokenizer->TokenToId(Token), Id);
+      return nullptr;
+    }
   }
   auto Model = std::shared_ptr<Qwen3TTS>(new Qwen3TTS());
   Model->Config = Config;
@@ -454,13 +484,16 @@ Qwen3TTS::generateCodes(const std::string &Text, const std::string &Speaker,
   auto TalkerModel = TalkerModule->model();
   auto Predictor = TalkerModule->codePredictor();
 
-  // Codebook 0 may only be an audio code (< vocab - 1024) or EOS.
+  // Codebook 0 may only be an audio code (< vocab - 1024) or EOS, and EOS
+  // only after MinFrames frames, as min_new_tokens of the reference
+  // implementation.
+  constexpr int MinFrames = 2;
   std::vector<float> Suppress(C.VocabSize, 0.0f);
   for (int I = C.VocabSize - 1024; I < C.VocabSize; ++I) {
-    if (I != C.CodecEosTokenId) {
-      Suppress[I] = -std::numeric_limits<float>::infinity();
-    }
+    Suppress[I] = -std::numeric_limits<float>::infinity();
   }
+  const mx::array EarlyMask(Suppress.data(), {1, C.VocabSize});
+  Suppress[C.CodecEosTokenId] = 0.0f;
   const mx::array SuppressMask(Suppress.data(), {1, C.VocabSize});
   const mx::array TtsPad =
       TalkerModule->embedText(tokenArray({Config.TtsPadTokenId}));
@@ -471,9 +504,9 @@ Qwen3TTS::generateCodes(const std::string &Text, const std::string &Speaker,
   mx::array Input = *Prompt;
   for (int Step = 0; Step < Opt.MaxNewTokens; ++Step) {
     auto [Logits, Hidden] = TalkerModule->forward(Input, Cache);
-    mx::array First = sampleToken(lastPosition(Logits) +
-                                      mx::astype(SuppressMask, Logits.dtype()),
-                                  Opt, &History);
+    const mx::array &Mask = Step < MinFrames ? EarlyMask : SuppressMask;
+    mx::array First = sampleToken(
+        lastPosition(Logits) + mx::astype(Mask, Logits.dtype()), Opt, &History);
     mx::eval(First);
     const int FirstId = First.item<int>();
     if (FirstId == C.CodecEosTokenId) {
