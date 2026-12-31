@@ -290,6 +290,18 @@ Qwen3TTS::build(const ModelConfig &Config,
     spdlog::error("qwen3_tts: no text tokenizer");
     return nullptr;
   }
+  // The prompt template is tokenized as text, so the tokenizer must give its
+  // role markers the ids the model was trained with.
+  for (const auto &[Token, Id] :
+       {std::pair<const char *, int>{"<|im_start|>", Config.ImStartTokenId},
+        std::pair<const char *, int>{"<|im_end|>", Config.ImEndTokenId}}) {
+    if (TextTokenizer->TokenToId(Token) != Id) {
+      spdlog::error("qwen3_tts: the tokenizer gives {} the id {}, but the "
+                    "model expects {}",
+                    Token, TextTokenizer->TokenToId(Token), Id);
+      return nullptr;
+    }
+  }
   auto Model = std::shared_ptr<Qwen3TTS>(new Qwen3TTS());
   Model->Config = Config;
   Model->Defaults = {Generation.Temperature, Generation.TopK, Generation.TopP,

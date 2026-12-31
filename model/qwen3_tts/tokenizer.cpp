@@ -2,10 +2,13 @@
 #include "../utils.h"
 #include "simdjson.h"
 #include "spdlog/spdlog.h"
+#include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 namespace qwen3_tts {
 namespace {
@@ -61,26 +64,46 @@ std::string buildQwen2TokenizerJson(const std::string &Vocab,
         "qwen3_tts: could not parse tokenizer_config.json");
   }
 
-  std::ostringstream Out;
-  Out << R"({"version":"1.0","truncation":null,"padding":null,"added_tokens":[)";
+  // The Rust tokenizer ignores the ids of added tokens and numbers them in
+  // order after the vocabulary, so they are written sorted by id;
+  // tokenizerFromJson() rejects ids that this numbering cannot give.
+  std::vector<std::pair<uint32_t, std::string>> AddedTokens;
   auto Added = Config["added_tokens_decoder"].get_object();
   if (!Added.error()) {
-    bool First = true;
     for (auto Field : Added.value()) {
-      auto Tok = Field.value.get_object().value();
-      auto Flag = [&](const char *Key) {
-        auto R = Tok[Key].get_bool();
+      uint32_t Id = 0;
+      const std::string_view Key = Field.key;
+      const auto [End, Ec] =
+          std::from_chars(Key.data(), Key.data() + Key.size(), Id);
+      simdjson::dom::object Tok;
+      std::string_view Content;
+      if (Ec != std::errc() || End != Key.data() + Key.size() ||
+          Field.value.get_object().get(Tok) ||
+          Tok["content"].get_string().get(Content)) {
+        throw std::runtime_error(
+            "qwen3_tts: invalid added_tokens_decoder entry in "
+            "tokenizer_config.json");
+      }
+      auto Flag = [&](const char *Name) {
+        auto R = Tok[Name].get_bool();
         return !R.error() && R.value();
       };
-      Out << (First ? "" : ",") << R"({"id":)" << Field.key << R"(,"content":)"
-          << jsonEscape(Tok["content"].get_string().value())
-          << R"(,"single_word":)" << boolStr(Flag("single_word"))
-          << R"(,"lstrip":)" << boolStr(Flag("lstrip")) << R"(,"rstrip":)"
-          << boolStr(Flag("rstrip")) << R"(,"normalized":)"
-          << boolStr(Flag("normalized")) << R"(,"special":)"
-          << boolStr(Flag("special")) << "}";
-      First = false;
+      std::ostringstream Entry;
+      Entry << R"({"id":)" << Id << R"(,"content":)" << jsonEscape(Content)
+            << R"(,"single_word":)" << boolStr(Flag("single_word"))
+            << R"(,"lstrip":)" << boolStr(Flag("lstrip")) << R"(,"rstrip":)"
+            << boolStr(Flag("rstrip")) << R"(,"normalized":)"
+            << boolStr(Flag("normalized")) << R"(,"special":)"
+            << boolStr(Flag("special")) << "}";
+      AddedTokens.emplace_back(Id, Entry.str());
     }
+  }
+  std::sort(AddedTokens.begin(), AddedTokens.end());
+
+  std::ostringstream Out;
+  Out << R"({"version":"1.0","truncation":null,"padding":null,"added_tokens":[)";
+  for (size_t I = 0; I < AddedTokens.size(); ++I) {
+    Out << (I ? "," : "") << AddedTokens[I].second;
   }
   Out << R"(],"normalizer":{"type":"NFC"},)"
       << R"("pre_tokenizer":{"type":"Sequence","pretokenizers":[)"
@@ -121,7 +144,29 @@ tokenizerFromJson(const std::string &TokenizerJson) {
     throw std::runtime_error(
         "qwen3_tts: the tokenizer is not a valid tokenizer definition");
   }
-  return tokenizers::Tokenizer::FromBlobJSON(TokenizerJson);
+  auto Tokenizer = tokenizers::Tokenizer::FromBlobJSON(TokenizerJson);
+  // The prompt embeds the special tokens by the ids of the model, but the
+  // Rust tokenizer numbers added tokens by itself: check that they agree.
+  simdjson::dom::array Added;
+  if (!Doc["added_tokens"].get_array().get(Added)) {
+    for (auto Entry : Added) {
+      int64_t Id = 0;
+      std::string_view Content;
+      if (Entry["id"].get_int64().get(Id) ||
+          Entry["content"].get_string().get(Content)) {
+        throw std::runtime_error(
+            "qwen3_tts: the tokenizer has an invalid added token");
+      }
+      if (Tokenizer->TokenToId(std::string(Content)) != Id) {
+        throw std::runtime_error(
+            "qwen3_tts: added token " + std::string(Content) + " has id " +
+            std::to_string(Tokenizer->TokenToId(std::string(Content))) +
+            " in the tokenizer instead of " + std::to_string(Id) +
+            "; the added token ids must follow the vocabulary without gaps");
+      }
+    }
+  }
+  return Tokenizer;
 }
 
 std::unique_ptr<tokenizers::Tokenizer>
